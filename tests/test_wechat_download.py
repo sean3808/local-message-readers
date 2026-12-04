@@ -20,7 +20,7 @@ from readers import wechat, wechat_media
 
 
 def _msg_table(username: str) -> str:
-    return "Msg_" + hashlib.md5(username.encode("utf-8")).hexdigest()
+    return "Msg_" + hashlib.md5(username.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 MSG_TABLE = _msg_table("wxid_alice")

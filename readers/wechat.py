@@ -297,7 +297,7 @@ def recent(app, since, limit, exclude_conversations=None):
 
 
 def _find_message(store, ctx, message_id, target_ts):
-    table_name = "Msg_" + hashlib.md5(ctx["username"].encode("utf-8")).hexdigest()
+    table_name = "Msg_" + hashlib.md5(ctx["username"].encode("utf-8"), usedforsecurity=False).hexdigest()
     if not _is_safe_msg_table_name(table_name):
         raise ValueError(f"Invalid message table name: {table_name}")
     matches = []
