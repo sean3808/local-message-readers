@@ -4,6 +4,16 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-05
+
+### New
+
+- **`line-reader --folder <name>` limits `conversations`, `search` and `recent` to one LINE Desktop custom chat folder.** Folder membership is read from the same snapshot as the messages, overrides the official-account exclusion for members of that folder, and is applied before `--limit` (together with `line_exclude_conversations`). The output carries `"folder": {"name", "conversations", "in_archive"}`: `conversations` counts the folder's members, and `in_archive` counts the ones the Archive holds and this run can read. LINE Desktop can list members it never synced locally, so `in_archive` can be lower. An unknown folder name fails with the list of user folders, and a missing or malformed folder setting fails clearly without affecting queries that do not pass `--folder`. `messages <conversation>` is unchanged (#54).
+
+### Internal
+
+- WeChat tests inject a fake `WeChatStore` instead of replacing upstream functions in `readers.wechat`. The `as_store()` / `_store_hooks()` compatibility layer is removed, and argument errors are reported before the WeChat databases are opened (#52).
+
 ## [0.4.1] - 2026-12-04
 
 ### Fixes
