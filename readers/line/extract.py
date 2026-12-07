@@ -69,7 +69,12 @@ _CONTACT_NAME_COLUMNS = ("_friendDetail", "_displayNameOverridden", "_targetProf
 
 
 def _json_object(raw: Any) -> dict[str, Any]:
-    """A contact JSON column as a dict; empty or malformed data counts as no data."""
+    """A contact JSON column as a dict; empty or malformed data counts as no data.
+
+    Unlike message records (CODING_STANDARDS A1), a bad contact blob is not a `failures`
+    entry: it only costs a display name, and the conversation then shows its raw id,
+    so the gap stays visible without marking the whole refresh as partial.
+    """
     try:
         return _parse_metadata(raw)
     except ValueError:
@@ -82,7 +87,7 @@ def _clean_name(value: Any) -> str | None:
     return None
 
 
-def _contact_display_name(row: Any, columns: set[str]) -> str | None:
+def _contact_display_name(row: Any, columns: tuple[str, ...]) -> str | None:
     """The owner's nickname for the contact, else the contact's own profile name.
 
     Current LINE Desktop leaves the legacy _displayName columns empty and keeps names in
@@ -113,8 +118,8 @@ def _load_contacts_and_senders(
     if "_contact" in tables:
         contact_cols = _table_columns(conn, "_contact")
         user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
-        name_cols = {c for c in _CONTACT_NAME_COLUMNS if c in contact_cols}
-        name_select = "".join(f", {c}" for c in _CONTACT_NAME_COLUMNS if c in name_cols)
+        name_cols = tuple(c for c in _CONTACT_NAME_COLUMNS if c in contact_cols)
+        name_select = "".join(f", {c}" for c in name_cols)
         for r in conn.execute(
             f"SELECT _mid{name_select}, {user_type_expr} FROM _contact",
         ):

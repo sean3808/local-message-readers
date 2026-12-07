@@ -115,7 +115,7 @@ def test_read_line_data_names_contacts_from_json_profile_columns() -> None:
     assert snapshot.messages[0]["sender"] == "Casey Profile"
 
 
-def test_read_line_data_malformed_or_blank_contact_names_fall_back_to_id() -> None:
+def test_read_line_data_skips_unusable_contact_name_sources() -> None:
     conn = _memory_line_db()
     conn.executemany(
         "INSERT INTO _contact VALUES (?, '', '', 0, ?, ?)",
