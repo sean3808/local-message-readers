@@ -38,3 +38,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["readers"]
+
+[tool.closeout]
+smoke = false
+full = ["uv", "run", "pytest", "-q"]
+typecheck = false
+accept_green_lanes = ["local-windows"]
+undetermined_exit_codes = [2, 3, 4, 5]
