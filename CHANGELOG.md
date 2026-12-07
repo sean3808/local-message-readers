@@ -4,6 +4,8 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-07
+
 ### Fixes
 
 - **`line-reader` shows names for 1:1 chats and message senders again instead of raw `u…` ids.** Current LINE Desktop leaves the legacy `_contact._displayName` columns empty and keeps names in `_friendDetail.user.overriddenName` (the nickname you gave the contact) and `_targetProfileDetail.profileName` (the contact's own name); the reader now reads those, in that order, and still reads the legacy columns on schemas that have only them. A contact with no usable name, or with malformed profile data, shows its id instead of failing the read. The next refresh rewrites names already in the Archive (#59).
