@@ -37,10 +37,10 @@ def _create_encrypted_line_db(path: Path, passphrase: str = TEST_PASSPHRASE, *, 
             );
             CREATE TABLE _contact (
                 _mid TEXT PRIMARY KEY,
-                _displayName TEXT,
-                _displayNameOverridden TEXT,
                 _userType INTEGER,
-                _type INTEGER
+                _type INTEGER,
+                _targetProfileDetail TEXT,
+                _friendDetail TEXT
             );
             CREATE TABLE _groupChat (
                 _chatMid TEXT PRIMARY KEY,
@@ -80,8 +80,8 @@ def _create_encrypted_line_db(path: Path, passphrase: str = TEST_PASSPHRASE, *, 
         conn.execute("INSERT INTO _profile VALUES ('u_self_fictional', 'Fictional Self');")
         conn.execute("""
             INSERT INTO _contact VALUES
-                ('u_alice_fictional', 'Alice Fictional', NULL, 0, 0),
-                ('u_official_fictional', 'Fictional Bank Bot', NULL, 2, 0);
+                ('u_alice_fictional', 0, 0, '{"profileName": "Alice Fictional"}', '{"user": {}}'),
+                ('u_official_fictional', 2, 0, '{"profileName": "Fictional Bank Bot"}', '{"user": {}}');
         """)
         conn.execute("INSERT INTO _groupChat VALUES ('c_group_fictional', 'Fictional Team');")
         conn.execute("INSERT INTO _room VALUES ('r_room_fictional');")

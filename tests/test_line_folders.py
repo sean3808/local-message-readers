@@ -29,7 +29,7 @@ def _create_line_db(
         conn.execute(
             """
             CREATE TABLE _profile (_mid TEXT, _displayName TEXT);
-            CREATE TABLE _contact (_mid TEXT, _displayName TEXT, _displayNameOverridden TEXT, _userType INTEGER);
+            CREATE TABLE _contact (_mid TEXT, _userType INTEGER, _targetProfileDetail TEXT, _friendDetail TEXT);
             CREATE TABLE _groupChat (_chatMid TEXT, _chatName TEXT);
             CREATE TABLE _chat (_id TEXT, _lastUpdatedTime INTEGER);
             CREATE TABLE _message (
@@ -44,9 +44,9 @@ def _create_line_db(
             """
         )
         conn.execute("INSERT INTO _profile VALUES ('u_self', 'Self Demo')")
-        conn.execute("INSERT INTO _contact VALUES ('u_work', 'Pat Work', NULL, 0)")
-        conn.execute("INSERT INTO _contact VALUES ('u_personal', 'Sam Friend', NULL, 0)")
-        conn.execute("INSERT INTO _contact VALUES ('u_official_work', 'Carrier Notice', NULL, 2)")
+        conn.execute("INSERT INTO _contact VALUES ('u_work', 0, ?, '')", ('{"profileName": "Pat Work"}',))
+        conn.execute("INSERT INTO _contact VALUES ('u_personal', 0, ?, '')", ('{"profileName": "Sam Friend"}',))
+        conn.execute("INSERT INTO _contact VALUES ('u_official_work', 2, ?, '')", ('{"profileName": "Carrier Notice"}',))
         conn.execute("INSERT INTO _groupChat VALUES ('c_work_grp', 'Work Ops')")
         conn.execute("INSERT INTO _chat VALUES ('u_work', 1761297245000)")
         conn.execute("INSERT INTO _chat VALUES ('u_personal', 1761297246000)")

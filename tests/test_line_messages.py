@@ -34,10 +34,10 @@ def _create_line_messages_db(path: Path, *, include_profile: bool = True) -> Non
             );
             CREATE TABLE _contact (
                 _mid TEXT PRIMARY KEY,
-                _displayName TEXT,
-                _displayNameOverridden TEXT,
                 _userType INTEGER,
-                _type INTEGER
+                _type INTEGER,
+                _targetProfileDetail TEXT,
+                _friendDetail TEXT
             );
             CREATE TABLE _groupChat (
                 _chatMid TEXT PRIMARY KEY,
@@ -78,9 +78,9 @@ def _create_line_messages_db(path: Path, *, include_profile: bool = True) -> Non
             conn.execute("INSERT INTO _profile VALUES ('u_self_fictional', 'Fictional Self');")
         conn.execute("""
             INSERT INTO _contact VALUES
-                ('u_alice_1', 'Alice Fictional', NULL, 0, 0),
-                ('u_alice_2', 'Alice Fictional', NULL, 0, 0),
-                ('u_bob_fictional', 'Bob Original', 'Bob Custom', 0, 0);
+                ('u_alice_1', 0, 0, '{"profileName": "Alice Fictional"}', '{"user": {}}'),
+                ('u_alice_2', 0, 0, '{"profileName": "Alice Fictional"}', '{"user": {}}'),
+                ('u_bob_fictional', 0, 0, '{"profileName": "Bob Original"}', '{"user": {"overriddenName": "Bob Custom"}}');
         """)
         conn.execute("""
             INSERT INTO _groupChat VALUES

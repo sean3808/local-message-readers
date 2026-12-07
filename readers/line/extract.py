@@ -65,6 +65,49 @@ def _read_self_id(conn: Any, tables: set[str]) -> str | None:
     return str(mid) if mid else None
 
 
+_CONTACT_NAME_COLUMNS = ("_friendDetail", "_displayNameOverridden", "_targetProfileDetail", "_displayName")
+
+
+def _json_object(raw: Any) -> dict[str, Any]:
+    """A contact JSON column as a dict; empty or malformed data counts as no data.
+
+    Unlike message records (CODING_STANDARDS A1), a bad contact blob is not a `failures`
+    entry: it only costs a display name, and the conversation then shows its raw id,
+    so the gap stays visible without marking the whole refresh as partial.
+    """
+    try:
+        return _parse_metadata(raw)
+    except ValueError:
+        return {}
+
+
+def _clean_name(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _contact_display_name(row: Any, columns: tuple[str, ...]) -> str | None:
+    """The owner's nickname for the contact, else the contact's own profile name.
+
+    Current LINE Desktop leaves the legacy _displayName columns empty and keeps names in
+    _friendDetail.user.overriddenName and _targetProfileDetail.profileName; older schemas
+    have only the legacy columns. Each nickname source is tried before any profile name.
+    A contact with no usable name, or with malformed JSON, falls back to its id.
+    """
+    def col(name: str) -> Any:
+        return row[name] if name in columns else None
+
+    user = _json_object(col("_friendDetail")).get("user")
+    candidates = (
+        user.get("overriddenName") if isinstance(user, dict) else None,
+        col("_displayNameOverridden"),
+        _json_object(col("_targetProfileDetail")).get("profileName"),
+        col("_displayName"),
+    )
+    return next((name for name in map(_clean_name, candidates) if name), None)
+
+
 def _load_contacts_and_senders(
     conn: Any,
     tables: set[str],
@@ -75,11 +118,13 @@ def _load_contacts_and_senders(
     if "_contact" in tables:
         contact_cols = _table_columns(conn, "_contact")
         user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
+        name_cols = tuple(c for c in _CONTACT_NAME_COLUMNS if c in contact_cols)
+        name_select = "".join(f", {c}" for c in name_cols)
         for r in conn.execute(
-            f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
+            f"SELECT _mid{name_select}, {user_type_expr} FROM _contact",
         ):
             mid = r["_mid"]
-            display = r["_displayNameOverridden"] or r["_displayName"]
+            display = _contact_display_name(r, name_cols)
             is_official = r["_userType"] == 2
             contacts[mid] = (display, is_official)
             if mid and display:

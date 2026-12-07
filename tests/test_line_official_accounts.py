@@ -31,10 +31,10 @@ def _create_official_accounts_db(path: Path, passphrase: str = TEST_PASSPHRASE) 
             );
             CREATE TABLE _contact (
                 _mid TEXT PRIMARY KEY,
-                _displayName TEXT,
-                _displayNameOverridden TEXT,
                 _userType INTEGER,
-                _type INTEGER
+                _type INTEGER,
+                _targetProfileDetail TEXT,
+                _friendDetail TEXT
             );
             CREATE TABLE _message (
                 _id TEXT PRIMARY KEY,
@@ -53,11 +53,11 @@ def _create_official_accounts_db(path: Path, passphrase: str = TEST_PASSPHRASE) 
         conn.execute("INSERT INTO _profile VALUES ('u_self_fictional', 'Fictional Self');")
         conn.execute("""
             INSERT INTO _contact VALUES
-                ('u_alice_fictional', 'Alice Fictional', NULL, 0, 0),
-                ('u_legacy_type_fictional', 'Bob Legacy Type', NULL, 0, 1),
-                ('u_nonzero_nonofficial_fictional', 'Carol NonOfficial Type1', NULL, 1, 0),
-                ('u_bot_one_fictional', 'Fictional Bank Bot', NULL, 2, 0),
-                ('u_bot_two_fictional', 'Fictional Shop Bot', NULL, 2, 0);
+                ('u_alice_fictional', 0, 0, '{"profileName": "Alice Fictional"}', '{"user": {}}'),
+                ('u_legacy_type_fictional', 0, 1, '{"profileName": "Bob Legacy Type"}', '{"user": {}}'),
+                ('u_nonzero_nonofficial_fictional', 1, 0, '{"profileName": "Carol NonOfficial Type1"}', '{"user": {}}'),
+                ('u_bot_one_fictional', 2, 0, '{"profileName": "Fictional Bank Bot"}', '{"user": {}}'),
+                ('u_bot_two_fictional', 2, 0, '{"profileName": "Fictional Shop Bot"}', '{"user": {}}');
         """)
         conn.execute("""
             INSERT INTO _chat VALUES

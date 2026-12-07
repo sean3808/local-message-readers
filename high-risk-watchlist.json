@@ -1,0 +1,8 @@
+{
+  "gate_scripts": [
+    "scripts/check_commit_blocklist.py",
+    ".pre-commit-config.yaml",
+    ".github/workflows/*"
+  ],
+  "watchlist": []
+}
