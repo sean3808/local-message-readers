@@ -15,7 +15,14 @@ def _memory_line_db() -> sqlite3.Connection:
     conn.executescript(
         """
         CREATE TABLE _profile (_mid TEXT, _displayName TEXT);
-        CREATE TABLE _contact (_mid TEXT, _displayName TEXT, _displayNameOverridden TEXT, _userType INTEGER);
+        CREATE TABLE _contact (
+            _mid TEXT,
+            _displayName TEXT,
+            _displayNameOverridden TEXT,
+            _userType INTEGER,
+            _targetProfileDetail TEXT,
+            _friendDetail TEXT
+        );
         CREATE TABLE _groupChat (_chatMid TEXT, _chatName TEXT);
         CREATE TABLE _squareChat (_squareChatMid TEXT, _name TEXT);
         CREATE TABLE _squareThread (_threadMid TEXT, _chatMid TEXT);
@@ -37,8 +44,14 @@ def _memory_line_db() -> sqlite3.Connection:
 def test_read_line_data_single_pass_classification_and_threads() -> None:
     conn = _memory_line_db()
     conn.execute("INSERT INTO _profile VALUES ('u_self', 'Self User')")
-    conn.execute("INSERT INTO _contact VALUES ('u_alex', 'Alex', 'Alex Alias', 0)")
-    conn.execute("INSERT INTO _contact VALUES ('u_official', 'Brand Account', NULL, 2)")
+    conn.execute(
+        "INSERT INTO _contact VALUES ('u_alex', '', '', 0, ?, ?)",
+        ('{"profileName": "Alex"}', '{"user": {"overriddenName": "Alex Alias"}}'),
+    )
+    conn.execute(
+        "INSERT INTO _contact VALUES ('u_official', '', '', 2, ?, ?)",
+        ('{"profileName": "Brand Account"}', '{"bot": {}}'),
+    )
     conn.execute("INSERT INTO _squareChat VALUES ('sq_1', 'OpenChat Room')")
     conn.execute("INSERT INTO _squareThread VALUES ('thr_1', 'sq_1')")
     conn.execute("INSERT INTO _chat VALUES ('u_alex', 1761297245000)")
@@ -76,4 +89,34 @@ def test_read_line_data_validates_square_thread_parent() -> None:
     conn = _memory_line_db()
     conn.execute("INSERT INTO _squareThread VALUES ('thr_orphan', '')")
     with pytest.raises(ValueError, match="missing its thread or parent"):
+        read_line_data(conn)
+
+
+def test_read_line_data_names_contacts_from_json_profile_columns() -> None:
+    """Current LINE Desktop leaves _displayName empty and keeps names in JSON columns."""
+    conn = _memory_line_db()
+    conn.execute("INSERT INTO _profile VALUES ('u_self', 'Self User')")
+    conn.executemany(
+        "INSERT INTO _contact VALUES (?, '', '', 0, ?, ?)",
+        [
+            ("u_override", '{"profileName": "Profile Name"}', '{"user": {"overriddenName": "My Nickname"}}'),
+            ("u_profile", '{"profileName": "Casey Profile"}', '{"user": {"createdTime": 1}}'),
+            ("u_blank", '{"snapshotTimeMillis": 1}', ""),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO _chat VALUES (?, 1761297245000)", [("u_override",), ("u_profile",), ("u_blank",)]
+    )
+    conn.execute("INSERT INTO _message VALUES ('m1', 'u_profile', 'u_profile', 1761297245000, 'Hi', 0, NULL)")
+
+    snapshot = read_line_data(conn)
+    names = {c["id"]: c["name"] for c in snapshot.conversations}
+    assert names == {"u_override": "My Nickname", "u_profile": "Casey Profile", "u_blank": "u_blank"}
+    assert snapshot.messages[0]["sender"] == "Casey Profile"
+
+
+def test_read_line_data_rejects_malformed_contact_json() -> None:
+    conn = _memory_line_db()
+    conn.execute("INSERT INTO _contact VALUES ('u_bad', '', '', 0, '{not json', '')")
+    with pytest.raises(ValueError, match="u_bad"):
         read_line_data(conn)

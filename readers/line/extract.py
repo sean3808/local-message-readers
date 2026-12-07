@@ -65,6 +65,23 @@ def _read_self_id(conn: Any, tables: set[str]) -> str | None:
     return str(mid) if mid else None
 
 
+def _contact_display_name(mid: Any, profile_raw: str | None, friend_raw: str | None) -> str | None:
+    """The owner's nickname for the contact, else the contact's own profile name.
+
+    Current LINE Desktop leaves the legacy _displayName columns empty and keeps names in
+    _friendDetail.user.overriddenName and _targetProfileDetail.profileName.
+    """
+    try:
+        profile = _parse_metadata(profile_raw)
+        friend = _parse_metadata(friend_raw)
+    except ValueError as exc:
+        raise ValueError(f"LINE contact {mid} has malformed profile data: {exc}") from exc
+    user = friend.get("user")
+    overridden = user.get("overriddenName") if isinstance(user, dict) else None
+    name = overridden or profile.get("profileName")
+    return str(name) if name else None
+
+
 def _load_contacts_and_senders(
     conn: Any,
     tables: set[str],
@@ -76,10 +93,10 @@ def _load_contacts_and_senders(
         contact_cols = _table_columns(conn, "_contact")
         user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
         for r in conn.execute(
-            f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
+            f"SELECT _mid, _targetProfileDetail, _friendDetail, {user_type_expr} FROM _contact",
         ):
             mid = r["_mid"]
-            display = r["_displayNameOverridden"] or r["_displayName"]
+            display = _contact_display_name(mid, r["_targetProfileDetail"], r["_friendDetail"])
             is_official = r["_userType"] == 2
             contacts[mid] = (display, is_official)
             if mid and display:

@@ -36,10 +36,10 @@ def _create_line_db(path: Path) -> None:
             );
             CREATE TABLE _contact (
                 _mid TEXT PRIMARY KEY,
-                _displayName TEXT,
-                _displayNameOverridden TEXT,
                 _userType INTEGER,
-                _type INTEGER
+                _type INTEGER,
+                _targetProfileDetail TEXT,
+                _friendDetail TEXT
             );
             CREATE TABLE _groupChat (
                 _chatMid TEXT PRIMARY KEY,
@@ -79,7 +79,7 @@ def _create_line_db(path: Path) -> None:
         conn.execute("INSERT INTO _profile VALUES ('u_self_fictional', 'Fictional Self');")
         conn.execute("""
             INSERT INTO _contact VALUES
-                ('u_alice_fictional', 'Alice Fictional', NULL, 0, 0);
+                ('u_alice_fictional', 0, 0, '{"profileName": "Alice Fictional"}', '{"user": {}}');
         """)
         conn.execute("""
             INSERT INTO _groupChat VALUES
