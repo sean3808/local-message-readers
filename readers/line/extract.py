@@ -65,21 +65,42 @@ def _read_self_id(conn: Any, tables: set[str]) -> str | None:
     return str(mid) if mid else None
 
 
-def _contact_display_name(mid: Any, profile_raw: str | None, friend_raw: str | None) -> str | None:
+_CONTACT_NAME_COLUMNS = ("_friendDetail", "_displayNameOverridden", "_targetProfileDetail", "_displayName")
+
+
+def _json_object(raw: Any) -> dict[str, Any]:
+    """A contact JSON column as a dict; empty or malformed data counts as no data."""
+    try:
+        return _parse_metadata(raw)
+    except ValueError:
+        return {}
+
+
+def _clean_name(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _contact_display_name(row: Any, columns: set[str]) -> str | None:
     """The owner's nickname for the contact, else the contact's own profile name.
 
     Current LINE Desktop leaves the legacy _displayName columns empty and keeps names in
-    _friendDetail.user.overriddenName and _targetProfileDetail.profileName.
+    _friendDetail.user.overriddenName and _targetProfileDetail.profileName; older schemas
+    have only the legacy columns. Each nickname source is tried before any profile name.
+    A contact with no usable name, or with malformed JSON, falls back to its id.
     """
-    try:
-        profile = _parse_metadata(profile_raw)
-        friend = _parse_metadata(friend_raw)
-    except ValueError as exc:
-        raise ValueError(f"LINE contact {mid} has malformed profile data: {exc}") from exc
-    user = friend.get("user")
-    overridden = user.get("overriddenName") if isinstance(user, dict) else None
-    name = overridden or profile.get("profileName")
-    return str(name) if name else None
+    def col(name: str) -> Any:
+        return row[name] if name in columns else None
+
+    user = _json_object(col("_friendDetail")).get("user")
+    candidates = (
+        user.get("overriddenName") if isinstance(user, dict) else None,
+        col("_displayNameOverridden"),
+        _json_object(col("_targetProfileDetail")).get("profileName"),
+        col("_displayName"),
+    )
+    return next((name for name in map(_clean_name, candidates) if name), None)
 
 
 def _load_contacts_and_senders(
@@ -92,11 +113,13 @@ def _load_contacts_and_senders(
     if "_contact" in tables:
         contact_cols = _table_columns(conn, "_contact")
         user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
+        name_cols = {c for c in _CONTACT_NAME_COLUMNS if c in contact_cols}
+        name_select = "".join(f", {c}" for c in _CONTACT_NAME_COLUMNS if c in name_cols)
         for r in conn.execute(
-            f"SELECT _mid, _targetProfileDetail, _friendDetail, {user_type_expr} FROM _contact",
+            f"SELECT _mid{name_select}, {user_type_expr} FROM _contact",
         ):
             mid = r["_mid"]
-            display = _contact_display_name(mid, r["_targetProfileDetail"], r["_friendDetail"])
+            display = _contact_display_name(r, name_cols)
             is_official = r["_userType"] == 2
             contacts[mid] = (display, is_official)
             if mid and display:

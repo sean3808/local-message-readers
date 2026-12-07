@@ -115,8 +115,38 @@ def test_read_line_data_names_contacts_from_json_profile_columns() -> None:
     assert snapshot.messages[0]["sender"] == "Casey Profile"
 
 
-def test_read_line_data_rejects_malformed_contact_json() -> None:
+def test_read_line_data_malformed_or_blank_contact_names_fall_back_to_id() -> None:
     conn = _memory_line_db()
-    conn.execute("INSERT INTO _contact VALUES ('u_bad', '', '', 0, '{not json', '')")
-    with pytest.raises(ValueError, match="u_bad"):
-        read_line_data(conn)
+    conn.executemany(
+        "INSERT INTO _contact VALUES (?, '', '', 0, ?, ?)",
+        [
+            ("u_bad", "{not json", "null"),
+            ("u_blank_override", '{"profileName": "Real Profile"}', '{"user": {"overriddenName": "  "}}'),
+            ("u_non_string", '{"profileName": 42}', '{"user": {"overriddenName": {"x": 1}}}'),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO _chat VALUES (?, 1761297245000)", [("u_bad",), ("u_blank_override",), ("u_non_string",)]
+    )
+
+    names = {c["id"]: c["name"] for c in read_line_data(conn).conversations}
+    assert names == {"u_bad": "u_bad", "u_blank_override": "Real Profile", "u_non_string": "u_non_string"}
+
+
+def test_read_line_data_names_contacts_from_legacy_only_schema() -> None:
+    """Older LINE schemas have no JSON profile columns, only _displayName/_displayNameOverridden."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE _contact (_mid TEXT, _displayName TEXT, _displayNameOverridden TEXT, _userType INTEGER);
+        CREATE TABLE _chat (_id TEXT, _lastUpdatedTime INTEGER);
+        CREATE TABLE _message (
+            _id TEXT, _chatId TEXT, _from TEXT, _createdTime INTEGER, _text TEXT, _contentType INTEGER, _contentMetadata TEXT
+        );
+        INSERT INTO _contact VALUES ('u_plain', 'Plain Name', NULL, 0), ('u_alias', 'Base', 'Alias', 0);
+        INSERT INTO _chat VALUES ('u_plain', 1761297245000), ('u_alias', 1761297246000);
+        """
+    )
+    names = {c["id"]: c["name"] for c in read_line_data(conn).conversations}
+    assert names == {"u_plain": "Plain Name", "u_alias": "Alias"}
