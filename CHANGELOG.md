@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Fixes
+
+- **`teams-reader` no longer reports a deleted cache entry as a record parse failure.** When Teams trims a reply chain from its cache it deletes the key, and the snapshot reader sees that deletion as an empty record. Such records were reported as `Record content is empty or not a valid dict` and the whole conversation was left out of that refresh. A deletion now just removes the key from the snapshot; messages already in the Archive stay there. An empty record that is still live is still a failure. The earlier `-1` placeholder rule is replaced by this one, since those rows are deletions too.
+
 ## [0.4.3] - 2026-12-07
 
 ### Fixes
