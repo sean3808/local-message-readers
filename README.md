@@ -158,17 +158,20 @@ To run a backup right now: `uv run python -m readers.backup --dest "<existing fo
 
 ## Using it with an agent
 
-The skill in `skills/message-reader/` teaches an agent to query WeChat, Teams, and LINE, check how fresh the data is, handle duplicate conversation names, and report where the data may be incomplete. Make the folder visible to your agent:
+The skill in `skills/message-reader/` teaches an agent to query WeChat, Teams, and LINE, check how fresh the data is, handle duplicate conversation names, and report where the data may be incomplete. It is installed together with the readers (step 1.5), and `message-reader-skill-path` prints the folder it is in. Make that folder visible to your agent:
 
 - **Claude Code:** create a link to it in the skills folder of the project or user profile where you want to use it:
 
   ```powershell
-  New-Item -ItemType Junction -Path "<project or %USERPROFILE%>\.claude\skills\message-reader" -Target "<repo>\skills\message-reader"
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+  New-Item -ItemType Junction -Path "<project or your user folder>\.claude\skills\message-reader" -Target (message-reader-skill-path)
   ```
 
-- **Other agents:** point the agent at `skills/message-reader/SKILL.md`, or paste it into the agent's instructions.
+  The link then shows the new skill after every `uv tool install --reinstall <repo>`. A link you made earlier to `<repo>\skills\message-reader` keeps working, but follows your clone; to switch, delete the link with `(Get-Item "<link>").Delete()` and run the command above.
 
-From any other folder, the agent runs the installed commands `wechat-reader ...`, `teams-reader ...`, and `line-reader ...` (step 1.5). Tell it where `<repo>` is anyway. Query output is written to `<repo>/fixtures/local/`, which git ignores. `AGENTS.md` describes every command and option in full.
+- **Other agents:** point the agent at `SKILL.md` in the printed folder, or paste it into the agent's instructions.
+
+From any folder, the agent runs the installed commands `wechat-reader ...`, `teams-reader ...`, and `line-reader ...`; it does not need to know where `<repo>` is. Query output is written to `%LOCALAPPDATA%\local-message-readers\query-output\`. Those files contain chat content; you may delete them at any time. `AGENTS.md` describes every command and option in full.
 
 ## Privacy
 

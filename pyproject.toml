@@ -17,6 +17,7 @@ dependencies = [
 teams-reader = "readers.teams:main"
 wechat-reader = "readers.wechat:main"
 line-reader = "readers.line:main"
+message-reader-skill-path = "readers.skill_path:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.16"]
@@ -38,6 +39,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["readers"]
+
+# The agent skill ships in the package (ADR-0007); skills/message-reader/ stays the only source.
+[tool.hatch.build.targets.wheel.force-include]
+"skills/message-reader" = "readers/skills/message-reader"
 
 # Backup lane only; closeout does not send here by default.
 [tool.test-executor]
