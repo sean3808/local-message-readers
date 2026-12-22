@@ -78,6 +78,8 @@ uv run wechat-reader download <message-id> --conversation <conversation> --to <t
 
 The reader does not remember what it has already shown you; whoever calls `recent` keeps the `--since` time. The safest value is the `time` of the last message read, passed back unchanged: it carries its time zone offset, so it still points to the same moment after the computer's time zone changes. A time typed without an offset means this computer's local time. Official accounts (subscription and service accounts) are left out of `conversations`, `search` and `recent`. To skip noisy conversations in `recent` (for example a game group), list their IDs in `wechat_exclude_conversations` in `settings.toml`; exclusion runs before `--limit`, and `recent` reports `excluded_messages` for the whole range (`conversations`, `messages` and `search` still return them).
 
+Every WeChat message also says what it replies to and whom it addresses: `quoted` (`{author, time, text, is_self}`, or `null` when it quotes nothing), `mentions_me` and `mentions_all`. Inside them, `null` means the fact could not be determined; it does not mean "no".
+
 ### 3. Teams: first sync
 
 No key and no sign-in are needed, and Teams does not have to be running. The first query copies what is in the Teams cache into the local archive (default `%LOCALAPPDATA%\local-message-readers\archive.db`):

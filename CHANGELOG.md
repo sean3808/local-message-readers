@@ -7,6 +7,7 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### New
 
 - **`line-reader` says whether a message mentions the user or everyone.** Every message in `messages`, `search` and `recent` has `mentions_me` and `mentions_all`: `true`, `false`, or `null` when it cannot be determined. A mention of everyone does not set `mentions_me`, and in OpenChat the user is recognised by the member id of that community. Malformed mention data is reported in `failures` and the message is kept. The next refresh fills messages already in the Archive, as long as LINE Desktop still holds them. `teams-reader` emits both fields as `null` for now. The first command that opens an existing Archive adds the storage by itself; until then `teams-reader download --no-refresh`, `reconcile` and the one-time repair commands, which do not upgrade the Archive, ask for a normal command first (#66).
+- **`wechat-reader` reports what each message quotes and whether it mentions the user.** Every message in `messages`, `search` and `recent` has `quoted` (`{author, time, text, is_self}` with the full quoted text, or `null` when it quotes nothing), `mentions_me` and `mentions_all`. The original's author is looked up across all message databases. A fact that cannot be determined is `null`, and quote or mention data that cannot be read is listed in `failures`. `text` is unchanged, including its quote line cut at 160 characters (#68).
 
 ### Fixes
 

@@ -78,6 +78,8 @@ uv run wechat-reader download <message-id> --conversation <對話> --to <目的�
 
 reader 不會記得已經給你看過什麼；`recent` 的 `--since` 時間由呼叫的人自己記。最穩的做法是把上次讀到最後一則訊息的 `time` 原樣傳回去：它帶著時差，電腦換了時區也還是指向同一個時刻。沒寫時差的時間會當成這台電腦的當地時間。公眾號（訂閱號、服務號）不會出現在 `conversations`、`search` 與 `recent` 的結果裡。若想在 `recent` 略過雜訊對話（例如遊戲群組），可在 `settings.toml` 的 `wechat_exclude_conversations` 填入對話 ID；排除會在 `--limit` 之前執行，並以 `excluded_messages` 回報整個時間範圍內被排除的訊息數（`conversations`、`messages` 與 `search` 仍會回傳這些對話）。
 
+每則 WeChat 訊息也會標明它在回覆什麼、提到了誰：`quoted`（`{author, time, text, is_self}`，沒有引用時為 `null`）、`mentions_me` 與 `mentions_all`。這些欄位裡的 `null` 表示無法判斷，不是「否」。
+
 ### 3. Teams：第一次同步
 
 不需要金鑰、不需要登入，Teams 也不必開著。第一次查詢會把 Teams 快取裡的內容複製進本機封存（預設 `%LOCALAPPDATA%\local-message-readers\archive.db`）：
