@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -130,6 +131,12 @@ def held_files():
         f.close()
 
 
+@pytest.fixture
+def path_as_database(monkeypatch) -> None:
+    """Opening the copy yields its path, so a fake loader can hold a file inside it."""
+    monkeypatch.setattr("readers.teams.snapshot.WrappedIndexDB", lambda leveldb, _blob: nullcontext(leveldb))
+
+
 def _hold(files, result=None, error: Exception | None = None):
     def load(leveldb, *_args, **_kwargs):
         files.append(open(Path(leveldb) / "000001.ldb", encoding="utf-8"))  # noqa: SIM115
@@ -140,6 +147,7 @@ def _hold(files, result=None, error: Exception | None = None):
     return load
 
 
+@pytest.mark.usefixtures("path_as_database")
 def test_read_cache_messages_with_a_locked_file_returns_and_reports(tmp_path, held_files):
     failures: list[str] = []
     with patch("readers.teams.snapshot.load_latest_replychain_records", _hold(held_files, {})):
@@ -147,6 +155,7 @@ def test_read_cache_messages_with_a_locked_file_returns_and_reports(tmp_path, he
     assert len(failures) == 1 and "could not be deleted" in failures[0]
 
 
+@pytest.mark.usefixtures("path_as_database")
 def test_read_cache_messages_keeps_the_original_error_when_a_file_is_locked(tmp_path, held_files):
     failures: list[str] = []
     loader = _hold(held_files, error=SnapshotError("replychains store not found"))
@@ -171,6 +180,7 @@ def test_ingest_cache_reports_a_locked_copy_when_copying_failed(tmp_path, held_f
     assert len(outcome.failures) == 2 and "could not be deleted" in outcome.failures[1]
 
 
+@pytest.mark.usefixtures("path_as_database")
 def test_ingest_cache_reports_a_locked_copy_when_conversations_cannot_be_read(tmp_path, held_files):
     loader = _hold(held_files, error=ValueError("fictional parse error"))
     with patch("readers.teams.snapshot.load_latest_conversation_records", loader):
@@ -180,6 +190,7 @@ def test_ingest_cache_reports_a_locked_copy_when_conversations_cannot_be_read(tm
     assert len(outcome.failures) == 2 and "could not be deleted" in outcome.failures[1]
 
 
+@pytest.mark.usefixtures("path_as_database")
 @pytest.mark.parametrize(("command", "loader"), [
     ("conversations", "load_latest_conversation_records"),
     ("repair-fffd", "load_latest_replychain_records"),

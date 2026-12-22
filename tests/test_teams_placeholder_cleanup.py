@@ -21,9 +21,7 @@ def _load_records(records: list[SimpleNamespace], failures: list[str] | None = N
     db = MagicMock()
     db.database_ids = [SimpleNamespace(name="https_teams.live.com_0:replychain-manager:")]
     db.__getitem__.return_value = target
-    with patch("readers.teams.snapshot.WrappedIndexDB") as wrapped:
-        wrapped.return_value.__enter__.return_value = db
-        return load_latest_replychain_records(Path("dummy"), None, failures)
+    return load_latest_replychain_records(db, failures)
 
 
 def test_loader_older_dict_then_newer_placeholder_evicts_key() -> None:
