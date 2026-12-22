@@ -25,7 +25,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 ## Steps
 
-1. **Freshness**: confirm how far the data reaches using the "Freshness" part of the channel section below. For multi-step Teams investigations, refresh once with `--refresh` on the first query, then pass `--no-refresh` for subsequent `search` / `messages` / `download` calls in the same investigation while citing that single `refresh.current_up_to`. Done when: every conclusion can state up to when the data reaches.
+1. **Freshness**: when the user asks for the latest messages or for a period that reaches up to now, follow "Is the channel behind?" below for every channel queried; skip it for old history. For Teams and LINE, also check the refresh as described in the "Freshness" part of the channel section. For multi-step Teams investigations, refresh once with `--refresh` on the first query, then pass `--no-refresh` for subsequent `search` / `messages` / `download` calls in the same investigation while citing that single `refresh.current_up_to`. Done when: for a question that reaches up to now, the reply can state up to when each channel's data reaches; for old history, the times of the messages cited are enough.
 2. **Locate the conversation**: if the name is uncertain, run `conversations` first (Teams returns only 20 by default), then pass the name to `messages <conversation>` or `search <keyword> [keyword ...] --conversation <conversation>`. Pass multiple keywords (OR semantics) in a single `search` call instead of running one `search` per synonym; each hit already carries `conversation_name`, `is_group`, and `matched_keywords`. WeChat accepts a display name or a remark name; Teams accepts a display name or an `id`. `recent` has no conversation parameter and returns the new messages of all conversations at once.
    - Teams may resolve a shared name by itself or return an ambiguity `error`: follow "Same-name conversations" in the Teams section. A name that is not found is also an `error`, not "no messages".
 3. **Write output to a file**: redirect results into `<repo>/fixtures/local/` (excluded by that repo's `.gitignore`), then read back the fields the answer needs plus every top-level status field: `refresh`, `backup`, `failures`, `truncated`, `conversation` and `alternatives` whenever they are present. When called from another project, still write into `<repo>/fixtures/local/`, never into the calling project. Done when: conversation content appears only in this folder and in the reply to the user.
@@ -37,7 +37,32 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
    - Teams `alternatives`, and a refresh that was skipped or failed, are always part of the report (see "Same-name conversations" and "Freshness").
    - `recent`, `messages`, and `search` report `truncated` when matching rows remain. For LINE `recent`, continue as described under LINE. For other queries, `--limit` keeps the newest results, returned oldest to newest. Raise `--limit` and read again, or split `messages` / `search` by `--start` / `--end`. The `recent` response also reports `excluded_messages`, which counts rows excluded by the channel's conversation settings before applying the limit.
    - Done when: every `failures` item and stale conversation is in the reply, and `truncated` is false.
-5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete (`refresh.status` is `ok` and `truncated` is false), keep the last message's exact `time` for the next `--since`. After a `partial` or `failed` refresh keep the previous `--since` instead. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
+5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete (`refresh.status` is `ok` and `truncated` is false), keep the last message's exact `time` for the next `--since`. After a `partial` or `failed` refresh, or while the channel is behind (see "Is the channel behind?"), keep the previous `--since` instead. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
+
+## Is the channel behind? (WeChat, Teams, LINE)
+
+A reader sees only what the desktop app has already written on this computer. If the app was closed or had not synced, the query succeeds and looks complete, but the newest messages are missing. `refresh.current_up_to` does not reveal this: it is when the reader read the local data, not when the app last synced.
+
+1. **Get the time of the channel's newest message.** For Teams and LINE, the first query of the investigation must have run with `--refresh`. If its `refresh.status` is `failed`, the reader could not read the local data, so an old newest message does not show that the app is behind: report `refresh.error` and that the data only reaches `refresh.current_up_to`, and stop here. (For LINE, opening LINE Desktop can fix a failure to get the database key.) Otherwise run the command below, redirect its output to a file as in step 3 of "Steps", and read back only `failures`, `truncated`, `excluded_messages` and the `time` of the last entry in `messages`:
+
+   | Channel | Command |
+   |---|---|
+   | WeChat | `wechat-reader recent --since <7 days ago> --limit 1` |
+   | Teams | `teams-reader recent --since <7 days ago> --limit 1 --no-refresh` |
+   | LINE | `line-reader recent --since <7 days ago> --limit 100000 --no-refresh` |
+
+   - LINE needs the large limit because its `recent` keeps the oldest rows; its `truncated` must be false. For WeChat and Teams, `truncated` is expected to be true here and needs no follow-up.
+   - If `messages` is empty, repeat with an earlier `--since`. If `failures` is not empty, the newest message may be in the part that could not be read: say so.
+   - Do not use `last_time` from `conversations`: it can be newer than the newest message the reader has. Do not use the newest message of a single conversation or `--folder` either: a quiet conversation does not mean the channel is behind.
+2. **Compare it with the current time from the system clock.** The channel is behind when its newest message is more than 6 hours old, or older than the start of the period the user asked for. Before concluding that, if `excluded_messages` was above 0, rerun the command with `--since` set to 6 hours ago or the start of the period, whichever is later: `excluded_messages` above 0 there means a conversation excluded in the settings has newer messages, so the channel is not behind.
+3. **If it is behind, remind the user and wait.** Say up to when the channel's data reaches, and ask the user to open the desktop app, let it sync, and tell you when it is done. Put all channels that are behind in one reminder.
+4. **After the user confirms, read again** with the same `--since` (or `--start`), adding `--refresh` for Teams and LINE, then run the command in 1 again. If the newest message is unchanged, report that there were no newer messages. Do not ask a second time in either case. If the user cannot open the app, answer as in an unattended run.
+
+**Unattended run** (for example a scheduled task, where nobody can answer): do not wait. Finish the work, and at the top of the report name each channel that is behind, up to when its data reaches, and that it may not have synced.
+
+**Watermark**: while a channel is behind and the user has not confirmed a sync, keep its previous `--since`, also at the end of an unattended run. Messages synced later can be older than the last one returned. After the read in 4, "Watermark" in "Steps" applies as usual.
+
+Done when: every channel queried is either not behind, or its reminder has been answered and read again, or the reply says up to when its data reaches.
 
 ## Partial refresh (Teams, LINE)
 
@@ -50,7 +75,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 ## WeChat
 
-**Freshness**: the reader only reads data WeChat has already written on this computer. When the user wants "latest / today / after some time", first ask whether the desktop app was logged in during that period and synced with the phone; for old history, just proceed.
+**Freshness**: WeChat has no `refresh` field, because every query reads WeChat's local data directly. See "Is the channel behind?".
 
 **Media and attachments**: export locally cached files, videos/thumbnails, and plaintext images with `wechat-reader download <message-id> --conversation <conversation> --to <folder> --time <time>`, taking `id` and `time` from the same message in `messages`/`search`/`recent` output (`<folder>` must be outside the WeChat account folder; `local_id` restarts per sharded database, so always pass `--time`; if omitted on an ambiguous `id` or unreadable shard, `download` fails closed with `alternatives` or `failures` as a safety net). Verify the matched message via `time` and `timestamp` in the output, and check each item's `status` and `reason` in the JSON: encrypted WeChat 4.x `.dat` images report `encrypted_unsupported` (no bytes are written to `<folder>`), and missing or ambiguous cache files report `not_found` or `ambiguous`.
 
@@ -62,7 +87,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **How it works**: the reader maintains a cumulative archive (`%LOCALAPPDATA%\local-message-readers\archive.db`). Unless the refresh is skipped (see Freshness), every query first merges the local Teams cache into the archive and then answers from the archive; once Teams purges its cache, the messages in the archive remain. Teams does not need to be running, and querying does not change the unread state. Opening a conversation in Teams marks it as read, so always use the reader to look at messages. Output is JSON; an error is `{"error": "..."}` with a non-zero exit code.
 
-**Freshness**, check on every query:
+**Freshness**, check on every query (whether Teams itself had synced is a separate question: see "Is the channel behind?"):
 
 - `refresh.current_up_to` is the last time every conversation in the cache was read completely, taken when that refresh started (not the time of the last message). Always state it in the reply (when it is `null`, follow the `null` rule below).
 - `refresh.status`, with `refresh.reason` on every skip:
@@ -95,7 +120,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **How it works**: `line-reader` reads LINE Desktop's encrypted local `.edb` database (plus WAL/SHM) into the same cumulative `archive.db` (`channel="line"`, `source="local"`), and caches the database key encrypted with Windows DPAPI in `line-key-cache.bin` next to the archive. Once cached, LINE Desktop does not need to be running; if the key stops working, `line-reader` rescans LINE's running process memory once.
 
-**Freshness & refresh**: LINE uses the Teams throttle settings and `refresh` fields; for `partial` see "Partial refresh". For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. Start a new `recent` read with `--refresh` before paging through the archive.
+**Freshness & refresh**: LINE uses the Teams throttle settings and `refresh` fields; for `partial` see "Partial refresh", and for whether LINE Desktop itself had synced see "Is the channel behind?". For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. Start a new `recent` read with `--refresh` before paging through the archive.
 
 **Conversations, threads & official accounts**:
 - 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat discussion threads do not appear in `conversations`, and their replies are attached to the parent OpenChat room with `thread_id` (present on thread replies, absent on main-timeline messages).
