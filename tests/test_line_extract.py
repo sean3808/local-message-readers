@@ -24,7 +24,8 @@ def _memory_line_db() -> sqlite3.Connection:
             _friendDetail TEXT
         );
         CREATE TABLE _groupChat (_chatMid TEXT, _chatName TEXT);
-        CREATE TABLE _squareChat (_squareChatMid TEXT, _name TEXT);
+        CREATE TABLE _square (_mid TEXT, _name TEXT, _myMemberId TEXT);
+        CREATE TABLE _squareChat (_squareChatMid TEXT, _squareMid TEXT, _name TEXT);
         CREATE TABLE _squareThread (_threadMid TEXT, _chatMid TEXT);
         CREATE TABLE _chat (_id TEXT, _lastUpdatedTime INTEGER);
         CREATE TABLE _message (
@@ -52,7 +53,8 @@ def test_read_line_data_single_pass_classification_and_threads() -> None:
         "INSERT INTO _contact VALUES ('u_official', '', '', 2, ?, ?)",
         ('{"profileName": "Brand Account"}', '{"bot": {}}'),
     )
-    conn.execute("INSERT INTO _squareChat VALUES ('sq_1', 'OpenChat Room')")
+    conn.execute("INSERT INTO _squareChat VALUES ('sq_1', 'community_1', 'OpenChat Room')")
+    conn.execute("INSERT INTO _square VALUES ('community_1', 'Community', 'm_self')")
     conn.execute("INSERT INTO _squareThread VALUES ('thr_1', 'sq_1')")
     conn.execute("INSERT INTO _chat VALUES ('u_alex', 1761297245000)")
     conn.execute("INSERT INTO _chat VALUES ('u_official', 1761297246000)")
@@ -62,7 +64,7 @@ def test_read_line_data_single_pass_classification_and_threads() -> None:
         "INSERT INTO _message VALUES ('m1', 'u_alex', 'u_alex', 1761297245000, 'Hello', 0, NULL)"
     )
     conn.execute(
-        "INSERT INTO _message VALUES ('m2', 'thr_1', 'u_self', 1761297248000, 'Thread reply', 0, NULL)"
+        "INSERT INTO _message VALUES ('m2', 'thr_1', 'm_self', 1761297248000, 'Thread reply', 0, NULL)"
     )
     conn.execute(
         "INSERT INTO _message VALUES ('m_bad', 'u_alex', 'u_alex', -1, 'Bad time', 0, NULL)"
