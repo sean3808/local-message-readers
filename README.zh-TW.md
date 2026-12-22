@@ -158,17 +158,19 @@ Teams 會清掉舊的快取，所以封存值得備份。每週的排程會刷�
 
 ## 讓 agent 使用
 
-`skills/message-reader/` 裡的 skill 教 agent 查詢 WeChat、Teams 與 LINE、確認資料新鮮度、處理重名對話，並在資料可能不完整時提醒你。請讓你的 agent 看得到這個資料夾：
+`skills/message-reader/` 裡的 skill 教 agent 查詢 WeChat、Teams 與 LINE、確認資料新鮮度、處理重名對話，並在資料可能不完整時提醒你。它會跟 reader 一起安裝（步驟 1 的第 5 項），`message-reader-skill-path` 會印出它所在的資料夾。請讓你的 agent 看得到那個資料夾：
 
 - **Claude Code：** 在你要使用它的專案或使用者目錄的 skills 資料夾裡建立連結：
 
   ```powershell
-  New-Item -ItemType Junction -Path "<專案或 %USERPROFILE%>\.claude\skills\message-reader" -Target "<repo>\skills\message-reader"
+  New-Item -ItemType Junction -Path "<專案或你的使用者資料夾>\.claude\skills\message-reader" -Target (message-reader-skill-path)
   ```
 
-- **其他 agent：** 讓 agent 讀 `skills/message-reader/SKILL.md`，或把內容貼進 agent 的指示裡。
+  之後每次 `uv tool install --reinstall <repo>`，連結看到的就是新版 skill。先前指向 `<repo>\skills\message-reader` 的連結仍可使用，但它跟著你的 clone；要改用安裝版，先用 `(Get-Item "<連結>").Delete()` 刪掉連結，再執行上面的指令。
 
-從任何其他資料夾，agent 都用已安裝的指令 `wechat-reader ...`、`teams-reader ...` 與 `line-reader ...` 執行 reader（步驟 1 的第 5 項）。仍要告訴它 `<repo>` 在哪裡。查詢輸出會寫進 `<repo>/fixtures/local/`，git 會忽略這個資料夾。每個指令與參數的完整說明在 `AGENTS.md`。
+- **其他 agent：** 讓 agent 讀印出的資料夾裡的 `SKILL.md`，或把內容貼進 agent 的指示裡。
+
+從任何資料夾，agent 都用已安裝的指令 `wechat-reader ...`、`teams-reader ...` 與 `line-reader ...` 執行 reader，不需要知道 `<repo>` 在哪裡。查詢輸出會寫進 `%LOCALAPPDATA%\local-message-readers\query-output\`。這些檔案含有聊天內容，你可以隨時刪除。每個指令與參數的完整說明在 `AGENTS.md`。
 
 ## 隱私
 
