@@ -15,6 +15,8 @@ line-reader <subcommand> ...
 
 When the shell reports the name as not found, run `uv run --project <repo> <reader> <subcommand> ...` instead and tell the user the installed readers are missing (`<repo>/AGENTS.md > Readers`).
 
+**Time limit**: a Teams or LINE call that refreshes can take a minute or more, so give it at least 5 minutes (the shell tool's timeout, and any `timeout` wrapper). A call cut off earlier returns nothing and leaves a copy of the chat data in the temp folder. When only saved history is needed, `--no-refresh` answers quickly.
+
 If the location of `<repo>` is not known, ask the user once. Do not guess a path.
 
 Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (machine-local time), or an ISO 8601 time with an offset; for `recent`, pass back the last message's `time` unchanged. For installation and the WeChat key see `<repo>/AGENTS.md > Readers`.
@@ -27,9 +29,11 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 3. **Write output to a file**: redirect results into `<repo>/fixtures/local/` (excluded by that repo's `.gitignore`), then read back the fields the answer needs plus every top-level status field: `refresh`, `backup`, `failures`, `truncated`, `conversation` and `alternatives` whenever they are present. When called from another project, still write into `<repo>/fixtures/local/`, never into the calling project. Done when: conversation content appears only in this folder and in the reply to the user.
 4. **Report and completeness**: attach the time and the speaker to every conclusion (`sender`; `is_self` marks the user's own messages; in groups identify members by `sender`).
    - A non-empty `failures` means some data could not be read and the result is incomplete: tell the user which items failed.
+   - A `failures` entry "Temporary snapshot could not be deleted" is the exception: the data is complete, but a copy of the chat data is still at that path. Tell the user the path; a refresh an hour or more later deletes it.
+   - `refresh.leftover_snapshots` (Teams, LINE) reports copies left by earlier interrupted runs. `removed` needs no action; tell the user the paths in `not_removed`, which the next refresh tries again.
    - Teams `alternatives`, and a refresh that was skipped or failed, are always part of the report (see "Same-name conversations" and "Freshness").
    - `recent`, `messages`, and `search` report `truncated` when matching rows remain. For LINE `recent`, continue as described under LINE. For other queries, `--limit` keeps the newest results, returned oldest to newest. Raise `--limit` and read again, or split `messages` / `search` by `--start` / `--end`. The `recent` response also reports `excluded_messages`, which counts rows excluded by the channel's conversation settings before applying the limit.
-   - Done when: `failures` is empty and `truncated` is false.
+   - Done when: `failures` holds nothing but undeleted-snapshot entries and `truncated` is false.
 5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete, keep the last message's exact `time` for the next `--since`. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
 
 ## WeChat

@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from readers.archive import Archive
 from readers.settings import get_setting
+from readers.snapshot_dir import sweep_leftovers
 
 DEFAULT_REFRESH_MIN_INTERVAL_SECONDS = 120
 
@@ -132,10 +133,12 @@ def run_refresh(
     no_refresh: bool = False,
     now: Callable[[], datetime] = _default_now,
     channel_label: str | None = None,
+    snapshot_prefix: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Maybe refresh a channel's cache into the archive, returning (refresh_outcome, failures).
 
-    Respects --no-refresh, --refresh, and the refresh_min_interval_seconds throttle.
+    Respects --no-refresh, --refresh, and the refresh_min_interval_seconds throttle. A refresh that runs
+    first sweeps the snapshot directories earlier runs left under `snapshot_prefix`.
     """
     if force_refresh and no_refresh:
         raise ValueError("--refresh and --no-refresh cannot be used together")
@@ -144,6 +147,7 @@ def run_refresh(
     refresh_error: str | None = None
     refresh_reason: str | None = None
     refresh_failures: list[str] = []
+    leftovers: dict[str, Any] | None = None
 
     if no_refresh:
         refresh_status = "skipped"
@@ -152,6 +156,8 @@ def run_refresh(
         refresh_status = "skipped"
         refresh_reason = throttle_reason
     else:
+        if snapshot_prefix is not None:
+            leftovers = sweep_leftovers(snapshot_prefix).as_json()
         refresh_status, refresh_error, refresh_failures = _execute_refresh(
             archive, channel, profile_key, refresh_fn, now
         )
@@ -170,5 +176,7 @@ def run_refresh(
         )
     if refresh_status == "failed":
         refresh_outcome["error"] = refresh_error
+    if leftovers:
+        refresh_outcome["leftover_snapshots"] = leftovers
 
     return refresh_outcome, refresh_failures

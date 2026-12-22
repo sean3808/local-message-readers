@@ -44,6 +44,10 @@ In the commands below, `<repo>` is the folder where you cloned this repository. 
   - Smoke test: set `line = true` and `line_conversation_id` to a reference conversation with known messages under `[smoke]`, then run `uv run pytest tests/test_line_smoke.py` with LINE Desktop logged in.
   - Install: `uv sync`. The upstream `line-summary` is pinned at `52bbec9` via a packaging fork in `[tool.uv.sources]` in `pyproject.toml` (ADR-0012).
 
+## Leftover snapshots
+
+`teams-reader` and `line-reader` copy the local data into a temp directory for each refresh and delete it at the end. A terminated run cannot delete its copy, so a refresh first deletes directories with its own prefix (`teams-reader-`, `line-reader-`) that are over an hour old and not in use (`readers/snapshot_dir.py`), and reports them in `refresh.leftover_snapshots` (`{"removed", "not_removed"}`, absent when there were none; at the top level for `repair-fffd`).
+
 ## Settings file
 
 Personal settings (backup destination, own Teams identity, location of the commit blocklist, archive and profile paths, targets of the real-data smoke tests) all live in `%LOCALAPPDATA%\local-message-readers\settings.toml` (the same folder as the default archive); environment variables are not used for settings. Copy `settings.example.toml` there as `settings.toml` and fill in your own values; if you have an existing `settings.toml` in the repo root, move it there (the repo-root copy is no longer read, and `.gitignore` still ignores it so a stale copy is never committed). `settings.example.toml` is tracked and explains every key.

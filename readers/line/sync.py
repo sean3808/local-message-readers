@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from readers.archive import Archive
-from readers.line.db import open_line_snapshot, resolve_line_db_path
+from readers.line.db import TEMP_PREFIX, open_line_snapshot, resolve_line_db_path
 from readers.line.extract import read_line_data
 from readers.line.keycache import get_line_key_cache_path
 from readers.refresh import RefreshOutcome, profile_key, run_refresh
@@ -34,14 +34,18 @@ class LineRefreshError(RuntimeError):
         self.failures = failures
 
 
-def ingest_line(archive: Archive, db_path: Path) -> LineIngestOutcome:
-    """Read conversations and messages from a LINE database snapshot and merge them into the archive."""
+def ingest_line(archive: Archive, db_path: Path, cleanup_failures: list[str]) -> LineIngestOutcome:
+    """Read conversations and messages from a LINE database snapshot and merge them into the archive.
+
+    A snapshot that cannot be deleted is added to `cleanup_failures`, so the caller has it even when this raises.
+    """
     cache_path = get_line_key_cache_path(archive.db_path)
-    with open_line_snapshot(db_path, cache_path=cache_path) as conn:
+    with open_line_snapshot(db_path, cache_path=cache_path, failures=cleanup_failures) as conn:
         snapshot = read_line_data(conn)
     archive.ingest_conversations(CHANNEL, snapshot.conversations, source="local")
     archive.ingest_messages(CHANNEL, snapshot.messages, source="local")
     archive.replace_channel_folders(CHANNEL, snapshot.folders, error=snapshot.folder_error)
+    # An undeletable copy does not make the data that was read incomplete
     if not snapshot.failures:
         archive.record_sync(channel=CHANNEL, source="cache")
     return LineIngestOutcome(
@@ -79,12 +83,14 @@ def refresh_line(
         if initial_error is not None:
             return RefreshOutcome(success=False, failures=[initial_error], error=initial_error)
         assert resolved_db_path is not None
+        cleanup_failures: list[str] = []
         try:
-            outcome = ingest_line(archive, resolved_db_path)
+            outcome = ingest_line(archive, resolved_db_path, cleanup_failures)
         except Exception as exc:  # noqa: BLE001 - treat source and merge errors as failed refreshes
             source_failed = True
             err = str(exc)
-            return RefreshOutcome(success=False, failures=[err], error=err)
+            return RefreshOutcome(success=False, failures=[err, *cleanup_failures], error=err)
+        outcome.failures = outcome.failures + cleanup_failures
         unavailable_conversations.update(outcome.unavailable_conversations)
         return outcome
 
@@ -97,6 +103,7 @@ def refresh_line(
         no_refresh=no_refresh,
         now=clock,
         channel_label=CHANNEL_LABEL,
+        snapshot_prefix=TEMP_PREFIX,
     )
     if status["status"] == "ok" and failures:
         status["status"] = "partial"

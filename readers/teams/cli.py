@@ -31,6 +31,7 @@ from readers.refresh import (
 )
 from readers.settings import get_setting
 from readers.settings import configure as configure_settings
+from readers.snapshot_dir import sweep_leftovers
 from readers.teams.download import download_message
 from readers.teams.export import import_export
 from readers.teams.placeholder import clean_placeholder_messages
@@ -38,6 +39,7 @@ from readers.teams.reconcile import reconcile_export
 from readers.teams.repair import repair_fffd
 from readers.teams.system_text import migrate_system_text
 from readers.teams.snapshot import (
+    TEMP_PREFIX,
     get_tfl_profile_dir,
     ingest_cache,
     read_cache_messages,
@@ -228,8 +230,11 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.cmd == "repair-fffd":
         archive = _open_one_shot_archive(args, failures)
         cache_failures: list[str] = []
+        leftovers = sweep_leftovers(TEMP_PREFIX).as_json()
         result = repair_fffd(archive, read_cache_messages(_profile_dir(args), cache_failures), write=args.write)
         result["cache_read_failures"] = cache_failures
+        if leftovers:
+            result["leftover_snapshots"] = leftovers
         return result
 
     if args.cmd == "migrate-system-text":
@@ -261,6 +266,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         no_refresh=getattr(args, "no_refresh", False),
         now=_now,
         channel_label="Teams",
+        snapshot_prefix=TEMP_PREFIX,
     )
     failures.extend(refresh_failures)
     refresh_status = refresh_outcome["status"]

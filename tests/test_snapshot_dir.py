@@ -1,0 +1,218 @@
+"""Snapshot directory cleanup and the sweep of leftovers from interrupted runs (#61). All data is fictional."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from conftest import settings_args
+
+from readers.archive import Archive
+from readers.refresh import RefreshOutcome, run_refresh
+from readers.snapshot_dir import LEFTOVER_MIN_AGE_SECONDS, remove_snapshot_dir, sweep_leftovers
+from readers.teams.snapshot import SnapshotError, ingest_cache, read_cache_messages
+
+PREFIX = "teams-reader-"
+
+
+def _snapshot(name: str, *, age: float) -> Path:
+    path = Path(tempfile.gettempdir()) / name
+    (path / "leveldb").mkdir(parents=True)
+    (path / "leveldb" / "000001.ldb").write_text("fictional", encoding="utf-8")
+    stamp = path.stat().st_mtime - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+OLD = LEFTOVER_MIN_AGE_SECONDS + 60
+RECENT = LEFTOVER_MIN_AGE_SECONDS - 60
+
+
+def test_temp_folder_is_isolated(tmp_path_factory):
+    root = tmp_path_factory.getbasetemp()
+    assert Path(tempfile.gettempdir()).is_relative_to(root)
+    child = subprocess.run(
+        [sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"],
+        capture_output=True, text=True, encoding="utf-8", check=True,
+    )
+    assert Path(child.stdout.strip()).is_relative_to(root)
+
+
+def test_sweep_removes_only_old_directories_with_its_prefix():
+    old = _snapshot(PREFIX + "old", age=OLD)
+    recent = _snapshot(PREFIX + "recent", age=RECENT)
+    other = _snapshot("line-reader-old", age=OLD)
+    old_file = Path(tempfile.gettempdir()) / (PREFIX + "file")
+    old_file.write_text("fictional", encoding="utf-8")
+    os.utime(old_file, (0, 0))
+
+    assert sweep_leftovers(PREFIX).as_json() == {"removed": 1, "not_removed": []}
+    assert not old.exists()
+    assert recent.exists() and other.exists() and old_file.exists()
+    assert sweep_leftovers(PREFIX).as_json() is None
+
+
+def test_sweep_leaves_a_directory_in_use_whole():
+    in_use = _snapshot(PREFIX + "in-use", age=OLD)
+    untouched = in_use / "another.ldb"
+    untouched.write_text("fictional", encoding="utf-8")
+    os.utime(in_use, (0, 0))
+    with open(in_use / "leveldb" / "000001.ldb", encoding="utf-8"):
+        assert sweep_leftovers(PREFIX).as_json() == {"removed": 0, "not_removed": [str(in_use)]}
+        assert untouched.exists()
+    assert sweep_leftovers(PREFIX).removed == 1
+
+
+def test_sweep_finishes_a_leftover_that_was_only_partly_deleted():
+    _snapshot(PREFIX + "partial.leftover", age=OLD)
+    assert sweep_leftovers(PREFIX).removed == 1
+    assert not list(Path(tempfile.gettempdir()).glob(PREFIX + "*"))
+
+
+def test_sweep_does_not_follow_a_junction(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "keep.txt").write_text("fictional", encoding="utf-8")
+    link = Path(tempfile.gettempdir()) / (PREFIX + "junction")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    os.utime(target, (0, 0))
+
+    assert sweep_leftovers(PREFIX).as_json() is None
+    assert (target / "keep.txt").exists()
+
+
+def test_killed_run_leaves_a_copy_that_the_next_sweep_removes():
+    code = (
+        "import tempfile, time; from pathlib import Path\n"
+        f"d = Path(tempfile.mkdtemp(prefix={PREFIX!r})); (d / 'x').write_text('fictional')\n"
+        "print(d, flush=True)\n"
+        "try: time.sleep(60)\n"
+        "finally: __import__('shutil').rmtree(d)\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    left = Path(child.stdout.readline().strip())
+    child.kill()
+    child.communicate()
+    assert left.exists()
+
+    os.utime(left, (0, 0))
+    assert sweep_leftovers(PREFIX).removed == 1
+    assert not left.exists()
+
+
+def test_remove_snapshot_dir_reports_a_locked_file():
+    path = _snapshot(PREFIX + "own", age=0)
+    failures: list[str] = []
+    with open(path / "leveldb" / "000001.ldb", encoding="utf-8"):
+        remove_snapshot_dir(path, failures)
+    assert failures == [f"Temporary snapshot could not be deleted: {path}"]
+
+
+def _profile(tmp_path: Path) -> Path:
+    leveldb = tmp_path / "profile" / "IndexedDB" / "https_teams.live.com_0.indexeddb.leveldb"
+    leveldb.mkdir(parents=True)
+    (leveldb / "000001.ldb").write_text("fictional", encoding="utf-8")
+    return tmp_path / "profile"
+
+
+@pytest.fixture
+def held_files():
+    """Files opened by a fake loader and kept open past the reader's cleanup."""
+    files = []
+    yield files
+    for f in files:
+        f.close()
+
+
+def _hold(files, result=None, error: Exception | None = None):
+    def load(leveldb, *_args, **_kwargs):
+        files.append(open(Path(leveldb) / "000001.ldb", encoding="utf-8"))  # noqa: SIM115
+        if error:
+            raise error
+        return result
+
+    return load
+
+
+def test_read_cache_messages_with_a_locked_file_returns_and_reports(tmp_path, held_files):
+    failures: list[str] = []
+    with patch("readers.teams.snapshot.load_latest_replychain_records", _hold(held_files, {})):
+        assert read_cache_messages(_profile(tmp_path), failures) == []
+    assert len(failures) == 1 and "could not be deleted" in failures[0]
+
+
+def test_read_cache_messages_keeps_the_original_error_when_a_file_is_locked(tmp_path, held_files):
+    failures: list[str] = []
+    loader = _hold(held_files, error=SnapshotError("replychains store not found"))
+    with (
+        patch("readers.teams.snapshot.load_latest_replychain_records", loader),
+        pytest.raises(SnapshotError, match="replychains store not found"),
+    ):
+        read_cache_messages(_profile(tmp_path), failures)
+    assert len(failures) == 1
+
+
+def test_ingest_cache_reports_a_locked_copy_when_copying_failed(tmp_path, held_files):
+    def copy(_profile_dir, cache_dir):
+        (Path(cache_dir) / "000001.ldb").write_text("fictional", encoding="utf-8")
+        _hold(held_files)(cache_dir)
+        raise SnapshotError("Failed to copy the Teams snapshot")
+
+    with patch("readers.teams.snapshot._copy_cache_snapshot", copy):
+        outcome = ingest_cache(Archive(db_path=tmp_path / "a.db"), tmp_path)
+    assert not outcome.success
+    assert outcome.error == "Failed to copy the Teams snapshot"
+    assert len(outcome.failures) == 2 and "could not be deleted" in outcome.failures[1]
+
+
+def _refresh(archive, **kwargs):
+    return run_refresh(
+        channel="teams", profile_key="p", archive=archive, snapshot_prefix=PREFIX,
+        refresh_fn=lambda: RefreshOutcome(success=True), **kwargs,
+    )
+
+
+def test_refresh_sweeps_before_it_runs_and_reports_it(tmp_path):
+    archive = Archive(db_path=tmp_path / "a.db")
+    old = _snapshot(PREFIX + "old", age=OLD)
+
+    skipped, _ = _refresh(archive, no_refresh=True)
+    assert skipped["status"] == "skipped" and "leftover_snapshots" not in skipped
+    assert old.exists()
+
+    status, failures = _refresh(archive, force_refresh=True)
+    assert status["status"] == "ok" and failures == []
+    assert status["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+    assert not old.exists()
+
+    again, _ = _refresh(archive, force_refresh=True)
+    assert "leftover_snapshots" not in again
+
+
+def test_leftover_in_use_does_not_make_the_refresh_unclean(tmp_path):
+    archive = Archive(db_path=tmp_path / "a.db")
+    in_use = _snapshot(PREFIX + "in-use", age=OLD)
+    with open(in_use / "leveldb" / "000001.ldb", encoding="utf-8"):
+        status, failures = _refresh(archive, force_refresh=True)
+    assert status["leftover_snapshots"]["not_removed"] == [str(in_use)]
+    assert failures == []
+    assert archive.get_clean_refresh("teams") is not None
+
+
+@pytest.mark.parametrize(("module", "prefix"), [("readers.teams", PREFIX), ("readers.line", "line-reader-")])
+def test_reader_command_sweeps_its_own_prefix(tmp_path, module, prefix):
+    old = _snapshot(prefix + "old", age=OLD)
+    recent = _snapshot(prefix + "recent", age=RECENT)
+    proc = subprocess.run(
+        [sys.executable, "-m", module, *settings_args(tmp_path, line_db_path=tmp_path / "missing.edb"),
+         "conversations"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    # The source is missing, so the command itself reports an error; the sweep has already run
+    assert proc.returncode == 1 and "error" in json.loads(proc.stdout)
+    assert not old.exists()
+    assert recent.exists()

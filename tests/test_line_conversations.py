@@ -16,6 +16,7 @@ from conftest import settings_args, write_settings
 import key_extractor
 from readers.archive import Archive
 from readers.line.cli import main as line_main
+from readers.line.extract import read_line_data
 from readers.settings import load_settings
 
 TEST_PASSPHRASE = "0123456789abcdef0123456789abcdef"
@@ -256,7 +257,7 @@ def test_snapshot_temp_dir_removed_on_success_and_failure(tmp_path, monkeypatch,
         created_dirs.append(d)
         return str(d)
 
-    monkeypatch.setattr("readers.line.db.tempfile.mkdtemp", tracking_mkdtemp)
+    monkeypatch.setattr("tempfile.mkdtemp", tracking_mkdtemp)
 
     # Success run
     monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
@@ -318,3 +319,52 @@ def test_wrong_passphrase_fails_closed_with_json_error(tmp_path, monkeypatch, ca
     payload = json.loads(capsys.readouterr().out)
     assert "error" in payload
     assert "conversations" not in payload
+
+
+def test_undeletable_snapshot_keeps_the_refreshed_data_and_is_reported(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_encrypted_line_db(db_file)
+    settings_file = write_settings(tmp_path, line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+    held = []
+    real_read = read_line_data
+
+    def read_and_hold(conn):
+        snapshot = next(Path(tempfile.gettempdir()).glob("line-reader-*")) / db_file.name
+        held.append(open(snapshot, "rb"))  # noqa: SIM115
+        return real_read(conn)
+
+    monkeypatch.setattr("readers.line.sync.read_line_data", read_and_hold)
+    try:
+        assert line_main(["--settings", str(settings_file), "conversations"]) == 0
+    finally:
+        for f in held:
+            f.close()
+    out = json.loads(capsys.readouterr().out)
+    assert held
+    assert out["conversations"]
+    assert out["refresh"]["status"] == "partial"
+    assert out["refresh"]["current_up_to"] is not None
+    assert len(out["failures"]) == 1 and "could not be deleted" in out["failures"][0]
+
+
+def test_undeletable_snapshot_is_reported_when_the_read_also_fails(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_encrypted_line_db(db_file)
+    settings_file = write_settings(tmp_path, line_db_path=db_file)
+    held = []
+
+    def hold_and_find_no_key(snapshot, **_kwargs):
+        held.append(open(snapshot, "rb"))  # noqa: SIM115
+        return None
+
+    monkeypatch.setattr(key_extractor, "extract_key", hold_and_find_no_key)
+    try:
+        assert line_main(["--settings", str(settings_file), "conversations"]) == 1
+    finally:
+        for f in held:
+            f.close()
+    out = json.loads(capsys.readouterr().out)
+    assert held
+    assert "LINE must be running" in out["error"]
+    assert len(out["failures"]) == 2 and "could not be deleted" in out["failures"][1]
