@@ -57,9 +57,13 @@ class SnapshotError(Exception):
     """The snapshot lacks an expected database or store."""
 
 
-def _is_empty_placeholder(key: Any, value: Any) -> bool:
-    """Empty placeholder in the Teams cache replychains: the key's second segment is -1 and the value is None (#24); this is not a parse failure."""
-    return isinstance(key, tuple) and len(key) == 2 and key[1] in (-1, "-1") and value is None
+def _is_deletion(record: Any) -> bool:
+    """A LevelDB deletion of the key: ccl_chromium_reader yields it with value None and is_live False.
+
+    Teams deletes chains as it trims its cache (the -1 "placeholders" of #24 are such deletions too).
+    A deletion is not a parse failure; as the newest version it removes the key from the snapshot.
+    """
+    return record.value is None and getattr(record, "is_live", True) is False
 
 
 UNKNOWN_KEY = object()
@@ -84,8 +88,8 @@ def _load_latest_store_records(
     failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
     """Read all records of a store and return {key: latest record} (the one with the largest ldb_seq_no wins)."""
-    # Track (ldb_seq_no, record_or_None) across both real dicts and empty placeholders so a newer
-    # placeholder evicts an older dict regardless of iteration order. When seq is None, store it if
+    # Track (ldb_seq_no, record_or_None) across both real dicts and deletions so a newer
+    # deletion evicts an older dict regardless of iteration order. When seq is None, store it if
     # the key is unseen, never let it overwrite a seen key, and let any later sequenced record
     # supersede it without crashing.
     latest_entries: dict[Any, tuple[Any, Any | None]] = {}
@@ -113,12 +117,12 @@ def _load_latest_store_records(
         try:
             k = _plain_key(r.key.value)
             seq = getattr(r, "ldb_seq_no", None)
-            is_placeholder = _is_empty_placeholder(k, r.value)
-            if not is_placeholder and (r.value is None or not isinstance(r.value, dict)):
+            is_deletion = _is_deletion(r)
+            if not is_deletion and (r.value is None or not isinstance(r.value, dict)):
                 raise ValueError("Record content is empty or not a valid dict")
             seen = latest_entries.get(k)
             if seen is None or (seq is not None and (seen[0] is None or seq > seen[0])):
-                latest_entries[k] = (seq, None if is_placeholder else r)
+                latest_entries[k] = (seq, None if is_deletion else r)
         except Exception as e:  # noqa: BLE001
             _note_failed_key(getattr(r, "key", None))
             seq_str = str(getattr(r, "ldb_seq_no", "unknown"))

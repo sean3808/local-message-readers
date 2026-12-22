@@ -8,7 +8,8 @@ from readers.teams.snapshot import load_latest_replychain_records
 
 
 def _make_record(key: tuple[str, object], value: object, seq: int | None) -> SimpleNamespace:
-    return SimpleNamespace(key=SimpleNamespace(value=key), value=value, ldb_seq_no=seq)
+    # ccl_chromium_reader yields a None value only for a LevelDB deletion, which is never live.
+    return SimpleNamespace(key=SimpleNamespace(value=key), value=value, ldb_seq_no=seq, is_live=value is not None)
 
 
 def _load_records(records: list[SimpleNamespace], failures: list[str] | None = None) -> dict[object, object]:

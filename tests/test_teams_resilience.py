@@ -376,19 +376,19 @@ def test_missing_profile_with_nonempty_archive_still_answers_all_query_commands(
         assert len(out["messages"]) == 1
 
 
-def test_replychain_empty_placeholder_is_skipped_but_other_invalid_values_fail() -> None:
-    """Only a null value at a -1 key is a known empty placeholder."""
+def test_replychain_deletion_is_skipped_but_other_invalid_values_fail() -> None:
+    """Only an empty value on a record that is no longer live is a deletion (#24's -1 rows are deletions too)."""
     from types import SimpleNamespace
     from unittest.mock import patch
 
     from readers.teams.snapshot import load_latest_replychain_records
 
-    def record(key: tuple[str, str], value: object, seq: int) -> SimpleNamespace:
-        return SimpleNamespace(key=SimpleNamespace(value=key), value=value, ldb_seq_no=seq)
+    def record(key: tuple[str, str], value: object, seq: int, is_live: bool = True) -> SimpleNamespace:
+        return SimpleNamespace(key=SimpleNamespace(value=key), value=value, ldb_seq_no=seq, is_live=is_live)
 
     store = MagicMock()
     store.iterate_records.return_value = [
-        record(("placeholder", "-1"), None, 1),
+        record(("placeholder", "-1"), None, 1, is_live=False),
         record(("nonempty", "-1"), "invalid", 2),
         record(("other", "0"), None, 3),
         record(("empty_string", "-1"), "", 4),
@@ -408,3 +408,58 @@ def test_replychain_empty_placeholder_is_skipped_but_other_invalid_values_fail()
     assert set(records) == {("valid", "-1")}
     assert len(failures) == 3
     assert all(any(name in failure for failure in failures) for name in ("nonempty", "other", "empty_string"))
+
+
+def test_replychain_deletion_record_evicts_older_version_without_failure() -> None:
+    """A LevelDB deletion (empty value, not live) of a real chain key is not a parse failure.
+
+    Teams drops old chains from its cache by deleting the key; ccl_chromium_reader yields the
+    deletion as value None with is_live False. The newer deletion wins over the older dict, the
+    key is not marked failed, and its conversation is not tainted.
+    """
+    from types import SimpleNamespace
+
+    from readers.teams.snapshot import _load_latest_store_records
+
+    def rec(key, seq, value, is_live):
+        return SimpleNamespace(key=SimpleNamespace(value=key), value=value, ldb_seq_no=seq, is_live=is_live)
+
+    deleted = ("19:conv@thread.v2", 1700000000001)
+    kept = ("19:conv@thread.v2", 1700000000002)
+
+    class Store:
+        def iterate_records(self, bad_deserializer_data_handler=None):
+            return iter([
+                rec(deleted, 10, {"messageMap": {"m": {}}}, True),
+                rec(kept, 11, {"messageMap": {}}, True),
+                rec(deleted, 20, None, False),
+            ])
+
+    failures: list[str] = []
+    failed_keys: set = set()
+    latest = _load_latest_store_records(Store(), "replychains", failures, failed_keys)
+
+    assert failures == []
+    assert failed_keys == set()
+    assert set(latest) == {kept}
+
+
+def test_replychain_live_record_with_empty_value_still_fails() -> None:
+    """An empty value on a record that is still live is not a deletion and stays a failure."""
+    from types import SimpleNamespace
+
+    from readers.teams.snapshot import _load_latest_store_records
+
+    key = ("19:conv@thread.v2", 1700000000001)
+
+    class Store:
+        def iterate_records(self, bad_deserializer_data_handler=None):
+            return iter([SimpleNamespace(key=SimpleNamespace(value=key), value=None, ldb_seq_no=5, is_live=True)])
+
+    failures: list[str] = []
+    failed_keys: set = set()
+    latest = _load_latest_store_records(Store(), "replychains", failures, failed_keys)
+
+    assert latest == {}
+    assert key in failed_keys
+    assert len(failures) == 1
