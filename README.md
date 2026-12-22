@@ -23,6 +23,9 @@ Teams keeps only a rolling window of recent messages in its cache, and LINE Desk
 - **Teams personal accounts only.** Messages of a company or school work account cannot be read.
 - **Only what is already on this computer.** If the desktop app was closed or logged out for a while, the messages from that time are not fetched for you. Sync the chat history between your phone and the desktop app first. The readers cannot tell whether the data is complete, so compare the newest message with your phone when it matters.
 - **Not supported:** some WeChat call states, encrypted WeChat 4.x `.dat` images (`wechat-reader download` reports `encrypted_unsupported` rather than decrypting them), and LINE media/file download.
+- **Unofficial.** This project is not affiliated with or endorsed by WeChat, LINE or Microsoft.
+- **Platform terms.** The LINE and WeChat keys are read from the memory of the running application, which may conflict with the platform's terms of use.
+- **Other people's messages.** What an agent reads, including messages written by others, enters the AI model's context. Consider whether they would consent.
 
 ## Install (for non-developers)
 
@@ -75,6 +78,8 @@ uv run wechat-reader download <message-id> --conversation <conversation> --to <t
 
 The reader does not remember what it has already shown you; whoever calls `recent` keeps the `--since` time. The safest value is the `time` of the last message read, passed back unchanged: it carries its time zone offset, so it still points to the same moment after the computer's time zone changes. A time typed without an offset means this computer's local time. Official accounts (subscription and service accounts) are left out of `conversations`, `search` and `recent`. To skip noisy conversations in `recent` (for example a game group), list their IDs in `wechat_exclude_conversations` in `settings.toml`; exclusion runs before `--limit`, and `recent` reports `excluded_messages` for the whole range (`conversations`, `messages` and `search` still return them).
 
+Every WeChat message also says what it quotes and whom it addresses: `quoted` (`{author, time, text, is_self}`, or `null` when it quotes nothing), `mentions_me` and `mentions_all`. Inside them, `null` means the fact could not be determined; it does not mean "no".
+
 ### 3. Teams: first sync
 
 No key and no sign-in are needed, and Teams does not have to be running. The first query copies what is in the Teams cache into the local archive (default `%LOCALAPPDATA%\local-message-readers\archive.db`):
@@ -90,6 +95,8 @@ If the profile folder is not in the standard place, set `profile_dir` in `%LOCAL
 
 When looking up a conversation by display name, if multiple 1:1 conversations share that name with distinct `last_time` values, `teams-reader` picks the newest one and lists the others under `alternatives` (`[{id, last_time}]`); if any candidate is a group or two tie on `last_time`, it returns an error listing each `id` so you can pick one.
 
+Every Teams message has `mentions_me` (someone mentioned you personally) and `mentions_all` (someone mentioned everyone), and `quoted.is_self` says whether the quoted words are yours: `true`, `false`, or `null` when it cannot be determined. The official export contains no mention data, so older messages known only from an export have `null` for both mention fields; that does not mean nobody mentioned you.
+
 ### 4. LINE: first sync
 
 With LINE Desktop open and logged in once, run:
@@ -103,7 +110,11 @@ uv run line-reader conversations
 
 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat threads are not listed as conversations, and their replies are attached to the parent OpenChat room with `thread_id`. Official accounts are archived normally and excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` (`messages <official>` still reads them without the allow list). Pass `--folder <name>` to `conversations`, `search`, or `recent` to limit output to one LINE Desktop custom chat folder (this overrides the official-account exclusion for members of that folder). To exclude noisy conversations from `recent`, list their IDs in `line_exclude_conversations` (applied before `--limit`, with `excluded_messages` reported). Refresh throttling uses the same settings as Teams. A partial refresh is reported the same way as for Teams (`refresh.stale_conversations`).
 
+A LINE message that quotes another carries `quoted` with the original's `author`, `time`, `text` and `is_self` (whether the quoted words are yours); all four are `null` when the original is no longer available. In `search`, `hit_in_quote` is true when at least one matched keyword appears in the quote and not in the message's own body, the same as in Teams.
+
 LINE `recent` returns the oldest messages strictly after `--since` and keeps all messages tied at the page boundary. To continue, pass the last `time` unchanged. If a refresh is partial or failed, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. `recent` uses send times, so messages added to the archive at or before the cursor require a read from an earlier time. If a name matches multiple conversations, use an ID from the error's `alternatives` list.
+
+Every LINE message has `mentions_me` (someone mentioned you personally) and `mentions_all` (someone mentioned everyone): `true`, `false`, or `null` when it cannot be determined. In OpenChat your own member id in that community is used.
 
 ### 5. Teams: download attachments (first sign-in)
 

@@ -112,6 +112,7 @@ def _query(args: argparse.Namespace, archive: Archive) -> dict[str, Any]:
         incremental_recent=True,
         format_time=format_line_time,
         include_thread_id=True,
+        include_hit_in_quote=True,
     )
     if folder_name is not None and include_conversation_ids is not None:
         # LINE Desktop can list folder members it never synced locally; in_archive says how many can actually be read.

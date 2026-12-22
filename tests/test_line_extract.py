@@ -24,7 +24,8 @@ def _memory_line_db() -> sqlite3.Connection:
             _friendDetail TEXT
         );
         CREATE TABLE _groupChat (_chatMid TEXT, _chatName TEXT);
-        CREATE TABLE _squareChat (_squareChatMid TEXT, _name TEXT);
+        CREATE TABLE _square (_mid TEXT, _name TEXT, _myMemberId TEXT);
+        CREATE TABLE _squareChat (_squareChatMid TEXT, _squareMid TEXT, _name TEXT);
         CREATE TABLE _squareThread (_threadMid TEXT, _chatMid TEXT);
         CREATE TABLE _chat (_id TEXT, _lastUpdatedTime INTEGER);
         CREATE TABLE _message (
@@ -34,7 +35,9 @@ def _memory_line_db() -> sqlite3.Connection:
             _createdTime INTEGER,
             _text TEXT,
             _contentType INTEGER,
-            _contentMetadata TEXT
+            _contentMetadata TEXT,
+            _relatedMessageId TEXT,
+            _messageRelationType INTEGER
         );
         """
     )
@@ -52,20 +55,21 @@ def test_read_line_data_single_pass_classification_and_threads() -> None:
         "INSERT INTO _contact VALUES ('u_official', '', '', 2, ?, ?)",
         ('{"profileName": "Brand Account"}', '{"bot": {}}'),
     )
-    conn.execute("INSERT INTO _squareChat VALUES ('sq_1', 'OpenChat Room')")
+    conn.execute("INSERT INTO _squareChat VALUES ('sq_1', 'community_1', 'OpenChat Room')")
+    conn.execute("INSERT INTO _square VALUES ('community_1', 'Community', 'm_self')")
     conn.execute("INSERT INTO _squareThread VALUES ('thr_1', 'sq_1')")
     conn.execute("INSERT INTO _chat VALUES ('u_alex', 1761297245000)")
     conn.execute("INSERT INTO _chat VALUES ('u_official', 1761297246000)")
     conn.execute("INSERT INTO _chat VALUES ('sq_1', 1761297247000)")
     conn.execute("INSERT INTO _chat VALUES ('thr_1', 1761297248000)")
     conn.execute(
-        "INSERT INTO _message VALUES ('m1', 'u_alex', 'u_alex', 1761297245000, 'Hello', 0, NULL)"
+        "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m1', 'u_alex', 'u_alex', 1761297245000, 'Hello', 0, NULL)"
     )
     conn.execute(
-        "INSERT INTO _message VALUES ('m2', 'thr_1', 'u_self', 1761297248000, 'Thread reply', 0, NULL)"
+        "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m2', 'thr_1', 'm_self', 1761297248000, 'Thread reply', 0, NULL)"
     )
     conn.execute(
-        "INSERT INTO _message VALUES ('m_bad', 'u_alex', 'u_alex', -1, 'Bad time', 0, NULL)"
+        "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m_bad', 'u_alex', 'u_alex', -1, 'Bad time', 0, NULL)"
     )
 
     snapshot = read_line_data(conn)
@@ -107,7 +111,7 @@ def test_read_line_data_names_contacts_from_json_profile_columns() -> None:
     conn.executemany(
         "INSERT INTO _chat VALUES (?, 1761297245000)", [("u_override",), ("u_profile",), ("u_blank",)]
     )
-    conn.execute("INSERT INTO _message VALUES ('m1', 'u_profile', 'u_profile', 1761297245000, 'Hi', 0, NULL)")
+    conn.execute("INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m1', 'u_profile', 'u_profile', 1761297245000, 'Hi', 0, NULL)")
 
     snapshot = read_line_data(conn)
     names = {c["id"]: c["name"] for c in snapshot.conversations}
@@ -142,7 +146,8 @@ def test_read_line_data_names_contacts_from_legacy_only_schema() -> None:
         CREATE TABLE _contact (_mid TEXT, _displayName TEXT, _displayNameOverridden TEXT, _userType INTEGER);
         CREATE TABLE _chat (_id TEXT, _lastUpdatedTime INTEGER);
         CREATE TABLE _message (
-            _id TEXT, _chatId TEXT, _from TEXT, _createdTime INTEGER, _text TEXT, _contentType INTEGER, _contentMetadata TEXT
+            _id TEXT, _chatId TEXT, _from TEXT, _createdTime INTEGER, _text TEXT, _contentType INTEGER, _contentMetadata TEXT,
+            _relatedMessageId TEXT, _messageRelationType INTEGER
         );
         INSERT INTO _contact VALUES ('u_plain', 'Plain Name', NULL, 0), ('u_alias', 'Base', 'Alias', 0);
         INSERT INTO _chat VALUES ('u_plain', 1761297245000), ('u_alias', 1761297246000);

@@ -9,7 +9,7 @@ from typing import Any
 
 from readers.archive import Archive, sync_time_now
 from readers.line.db import TEMP_PREFIX, open_line_snapshot, resolve_line_db_path
-from readers.line.extract import read_line_data
+from readers.line.extract import LineSnapshotData, build_quote, read_line_data
 from readers.line.keycache import get_line_key_cache_path
 from readers.refresh import RefreshOutcome, profile_key, run_refresh
 
@@ -28,6 +28,32 @@ class LineRefreshError(RuntimeError):
         self.failures = failures
 
 
+def _quote_from_archive(archive: Archive, snapshot: LineSnapshotData) -> None:
+    """Fill quotes whose original the snapshot could not supply from the Archive, which keeps what LINE dropped.
+
+    An original that is in the snapshot but could not be read, and is not archived either, is a failure:
+    its quote would otherwise look like one whose original no longer exists.
+    """
+    for missing in snapshot.missing_originals:
+        message = missing.message
+        conversation_id = message["conversation_id"]
+        original = next(
+            (
+                m
+                for m in archive.find_messages_by_id(CHANNEL, missing.original_id)
+                if m["conversation_id"] == conversation_id
+            ),
+            None,
+        )
+        if original is not None:
+            message["quoted"] = build_quote(original, missing.own_id)
+        elif missing.read_failed:
+            snapshot.failures.append(
+                f"LINE message {message['id']} in conversation {conversation_id} quotes message "
+                f"{missing.original_id}, which could not be read; its quoted original is reported as null"
+            )
+
+
 def ingest_line(archive: Archive, db_path: Path, cleanup_failures: list[str]) -> RefreshOutcome:
     """Read conversations and messages from a LINE database snapshot and merge them into the archive.
 
@@ -37,6 +63,7 @@ def ingest_line(archive: Archive, db_path: Path, cleanup_failures: list[str]) ->
     read_at = sync_time_now()
     with open_line_snapshot(db_path, cache_path=cache_path, failures=cleanup_failures) as conn:
         snapshot = read_line_data(conn)
+    _quote_from_archive(archive, snapshot)
     archive.ingest_conversations(CHANNEL, snapshot.conversations, source="local")
     archive.ingest_messages(CHANNEL, snapshot.messages, source="local")
     archive.replace_channel_folders(CHANNEL, snapshot.folders, error=snapshot.folder_error)

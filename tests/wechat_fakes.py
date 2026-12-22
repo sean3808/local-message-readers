@@ -3,10 +3,52 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+
+def create_msg_table(conn: sqlite3.Connection, table: str) -> None:
+    """Create a message table with the columns of a real one that the reader uses."""
+    conn.execute(f"""
+        CREATE TABLE {table} (
+            local_id INTEGER PRIMARY KEY,
+            server_id INTEGER,
+            local_type INTEGER,
+            real_sender_id INTEGER,
+            create_time INTEGER,
+            source TEXT,
+            message_content BLOB,
+            WCDB_CT_message_content INTEGER,
+            WCDB_CT_source INTEGER
+        )
+    """)
+    conn.execute(f"CREATE INDEX {table}_SERVERID ON {table} (server_id)")
+
+
+def insert_message(
+    conn: sqlite3.Connection,
+    table: str,
+    local_id: int,
+    local_type: int,
+    ts: int,
+    real_sender_id: int,
+    content: str | bytes,
+    ct: int = 0,
+    *,
+    server_id: int | None = None,
+    source: str | bytes = "",
+    source_ct: int = 0,
+) -> None:
+    """Insert one message; without a server_id it gets one no quote refers to."""
+    conn.execute(
+        f"INSERT INTO {table} (local_id, server_id, local_type, real_sender_id, create_time, source, "
+        "message_content, WCDB_CT_message_content, WCDB_CT_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (local_id, 1000 + local_id if server_id is None else server_id, local_type, real_sender_id, ts,
+         source, content, ct, source_ct),
+    )
 
 
 class FakeWeChatStore:
