@@ -78,6 +78,8 @@ uv run wechat-reader download <message-id> --conversation <会话> --to <目标�
 
 reader 不会记住已经给你看过什么；`recent` 的 `--since` 时间由调用方自己记录。最稳妥的做法是把上次读到最后一条消息的 `time` 原样传回去：它带着时差，电脑换了时区也仍然指向同一个时刻。没写时差的时间会当作这台电脑的本地时间。公众号（订阅号、服务号）不会出现在 `conversations`、`search` 和 `recent` 的结果里。若想在 `recent` 跳过噪杂会话（例如游戏群），可在 `settings.toml` 的 `wechat_exclude_conversations` 填入会话 ID；排除会在 `--limit` 之前执行，并以 `excluded_messages` 报告整个时间范围内被排除的消息数（`conversations`、`messages` 和 `search` 仍会返回这些会话）。
 
+每条微信消息也会标明它在回复什么、提到了谁：`quoted`（`{author, time, text, is_self}`，没有引用时为 `null`）、`mentions_me` 和 `mentions_all`。这些字段里的 `null` 表示无法判断，不是“否”。
+
 ### 3. Teams：第一次同步
 
 不需要密钥、不需要登录，Teams 也不用开着。第一次查询会把 Teams 缓存里的内容复制进本地归档（默认 `%LOCALAPPDATA%\local-message-readers\archive.db`）：

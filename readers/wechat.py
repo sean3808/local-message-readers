@@ -29,8 +29,11 @@ from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 from readers.timeparse import FORMATS_HELP, parse_time_bound, parse_time_range
 from readers.wechat_media import resolve_and_download_media, validate_dest_dir
+from readers.wechat_relations import QUOTE_LOCAL_TYPE, parse_mentions, parse_quote
 from readers.wechat_store import PlaintextCleanupError, WeChatCliStore, WeChatStore
+
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_LOOKUP_BATCH = 500
 
 
 # Official accounts (subscription / service accounts) are out of scope: their ids start with gh_, and WeChat folds
@@ -128,6 +131,119 @@ def _keyword_matches(conn, table_name, is_group, keywords, start_ts, end_ts, lim
     return matches
 
 
+def _select_in(conn, table_name, columns, key_column, keys):
+    """Yield the rows whose key_column is one of keys, in batches that stay below SQLite's parameter limit."""
+    if not _is_safe_msg_table_name(table_name):
+        raise ValueError(f"Invalid message table name: {table_name}")
+    keys = list(keys)
+    for i in range(0, len(keys), _LOOKUP_BATCH):
+        batch = keys[i:i + _LOOKUP_BATCH]
+        marks = ",".join("?" * len(batch))
+        yield from conn.execute(f"SELECT {columns} FROM [{table_name}] WHERE {key_column} IN ({marks})", batch)
+
+
+def _load_sources(page):
+    """Return ({(db_path, table_name, local_id): (source, source_ct)}, failures) for the messages of the page."""
+    ids, contexts = {}, {}
+    for row, tc, *_ in page:
+        key = (tc["db_path"], tc["table_name"])
+        ids.setdefault(key, []).append(row[0])
+        contexts[key] = tc
+    sources = {}
+
+    def _query_shard(conn, shard_contexts):
+        for tc in shard_contexts:
+            key = (tc["db_path"], tc["table_name"])
+            for local_id, source, ct in _select_in(conn, tc["table_name"], "local_id, source, WCDB_CT_source", "local_id", ids[key]):
+                sources[(*key, local_id)] = (source, ct)
+
+    return sources, _for_each_shard(contexts.values(), _query_shard)
+
+
+def _find_originals(store, quotes):
+    """Look up quoted messages by server id: first in the quoting message's database, where nearly all are, then in every other one.
+
+    quotes is [(table context, server_id)]. Returns ({(conversation id, server_id): (sender_id, timestamp)}, failures);
+    a database that could not be searched is in failures, so its originals do not look as if they never existed.
+    """
+    wanted, tried, conversations = {}, set(), {}
+    for tc, server_id in quotes:
+        wanted.setdefault((tc["db_path"], tc["username"]), set()).add(server_id)
+        tried.add((tc["db_path"], tc["username"], server_id))
+        conversations[tc["username"]] = tc
+    found = {}
+
+    def _query_shard(conn, contexts):
+        id_to_username = _load_name2id_maps(conn)
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for tc in contexts:
+            if tc["table_name"] not in tables:
+                continue
+            server_ids = wanted[(tc["db_path"], tc["username"])]
+            for server_id, ts, real_sender_id in _select_in(conn, tc["table_name"], "server_id, create_time, real_sender_id", "server_id", server_ids):
+                sender_id = id_to_username.get(real_sender_id, "")
+                if tc["is_group"] and sender_id == tc["username"]:
+                    sender_id = ""  # the group itself is not an author
+                found[(tc["username"], server_id)] = (sender_id, ts)
+
+    failures = _for_each_shard([{**conversations[u], "db_path": db} for db, u in wanted], _query_shard)
+
+    missing = {(u, s) for _, u, s in tried} - found.keys()
+    if missing:
+        shards, shard_failures = store.open_message_shards()
+        failures.extend(shard_failures)
+        wanted.clear()
+        for _, db_path in shards:
+            for username, server_id in missing:
+                if (db_path, username, server_id) not in tried:
+                    wanted.setdefault((db_path, username), set()).add(server_id)
+        failures.extend(_for_each_shard([{**conversations[u], "db_path": db} for db, u in wanted], _query_shard))
+    return found, failures
+
+
+def _quoted(quote, original, ctx, names, self_id, store):
+    """Build `quoted` from the quote data and the original's (sender_id, timestamp), if it was found."""
+    author_id, ts = original or ("", None)
+    # The author ids inside the quote data are often wrong in 1:1 chats (#63)
+    if not author_id and ctx["is_group"]:
+        author_id = quote.author_id
+    ts = ts or quote.timestamp
+    return {
+        "author": store.display_name(author_id, names) if author_id else None,
+        "time": _iso(ts) if ts else None,
+        "text": quote.text,
+        "is_self": author_id == self_id if author_id and self_id else None,
+    }
+
+
+def _add_relations(store, page, messages, names, self_id):
+    """Set quoted, mentions_me and mentions_all on messages, which is parallel to page (None = not formatted). Returns failures."""
+    sources, failures = _load_sources(page)
+    quotes = {}
+    for i, ((row, tc, *_), msg) in enumerate(zip(page, messages, strict=True)):
+        if msg is None:
+            continue
+        label = f"{tc['username']} id={row[0]}"
+        msg.update(quoted=None, mentions_me=None, mentions_all=None)
+        source = sources.get((tc["db_path"], tc["table_name"], row[0]))
+        if source is not None:
+            try:
+                msg["mentions_me"], msg["mentions_all"] = parse_mentions(*source, self_id)
+            except Exception as e:  # noqa: BLE001
+                failures.append(f"{label}: mention data could not be read: {e}")
+        if row[1] == QUOTE_LOCAL_TYPE:
+            msg["quoted"] = dict.fromkeys(("author", "time", "text", "is_self"))
+            try:
+                quotes[i] = parse_quote(row[4], row[5], tc["username"])
+            except Exception as e:  # noqa: BLE001
+                failures.append(f"{label}: quote data could not be read: {e}")
+    originals, lookup_failures = _find_originals(store, [(page[i][1], quote.server_id) for i, quote in quotes.items()])
+    for i, quote in quotes.items():
+        tc = page[i][1]
+        messages[i]["quoted"] = _quoted(quote, originals.get((tc["username"], quote.server_id)), tc, names, self_id, store)
+    return failures + lookup_failures
+
+
 def _collect(store: WeChatStore, table_contexts, limit, offset, start_ts=None, end_ts=None, keywords=None):
     """Take limit+offset+1 raw rows from each table, sort globally by time, detect truncation, slice the page, then format only the page that remains."""
     kw_list = list(keywords) if keywords else []
@@ -172,8 +288,10 @@ def _collect(store: WeChatStore, table_contexts, limit, offset, start_ts=None, e
                 msg["matched_keywords"] = matched
             messages.append(msg)
         except Exception as e:  # noqa: BLE001
+            messages.append(None)
             failures.append(f"{tc['username']} id={row[0]}: {e}")
-    return messages, truncated, failures
+    failures.extend(_add_relations(store, page, messages, names, self_id))
+    return [m for m in messages if m is not None], truncated, failures
 
 
 def list_conversations(store: WeChatStore, limit):

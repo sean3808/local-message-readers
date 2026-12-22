@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### New
+
+- **`wechat-reader` reports what each message quotes and whether it mentions the user.** Every message in `messages`, `search` and `recent` has `quoted` (`{author, time, text, is_self}` with the full quoted text, or `null` when it quotes nothing), `mentions_me` and `mentions_all`. The original's author is looked up across all message databases. A fact that cannot be determined is `null`, and quote or mention data that cannot be read is listed in `failures`. `text` is unchanged, including its quote line cut at 160 characters (#68).
+
 ### Fixes
 
 - **A Teams or LINE refresh that could not read a conversation completely now says which one, and still returns what the Archive holds.** `refresh.status` is `partial` when a conversation was skipped or a message in it could not be read, and the new `refresh.stale_conversations` lists `[{id, name, last_synced_at}]`, where `last_synced_at` is the last time that conversation was read completely (`null` when unknown, which includes every conversation until its first complete read by this version). `refresh.current_up_to` keeps its previous value. Before, Teams reported `ok` and moved `current_up_to` forward, so the skipped conversation looked up to date. LINE reported `partial` but hid the conversation from `conversations`, `search` and `recent`, and `messages <conversation>` failed; those commands now return its archived messages, and it counts in `folder.in_archive`. After a partial refresh keep the previous `--since` (#20).
