@@ -44,6 +44,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 PowerShell:
 
 ```powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $out = "$env:LOCALAPPDATA\local-message-readers\query-output"
 New-Item -ItemType Directory -Force $out | Out-Null
 teams-reader conversations > "$out\conversations.json"
@@ -57,7 +58,7 @@ mkdir -p "$out"
 teams-reader conversations > "$out/conversations.json"
 ```
 
-A shell variable may not survive into the next call: set `out` again in each call that uses it.
+Shell state may not survive into the next call, so repeat in each call that redirects: the `out` line, and in PowerShell the encoding line too (without it, Windows PowerShell 5.1 garbles non-English chat text).
 
 ## Is the channel behind? (WeChat, Teams, LINE)
 
