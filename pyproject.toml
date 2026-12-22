@@ -39,6 +39,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["readers"]
 
+# Backup lane only; closeout does not send here by default.
+[tool.test-executor]
+project = "local-message-readers"
+platform = "windows"
+local_fallback = false
+
 [tool.closeout]
 smoke = false
 full = ["uv", "run", "pytest", "-q"]

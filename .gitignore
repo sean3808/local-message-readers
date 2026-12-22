@@ -40,3 +40,9 @@ skills-lock.json
 
 # Personal settings (each person's own values); the template is settings.example.toml
 settings.toml
+
+# Local databases and LINE key cache must not be included in snapshots
+*.db
+*.db-*
+line-key-cache.bin
+*.edb
