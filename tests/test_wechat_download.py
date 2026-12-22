@@ -15,7 +15,7 @@ import pytest
 import zstandard
 from conftest import settings_args
 from wechat_cli.core.messages import _XML_UNSAFE_RE
-from wechat_fakes import FakeWeChatStore
+from wechat_fakes import FakeWeChatStore, create_msg_table, insert_message
 
 from readers import wechat, wechat_media
 from readers.wechat_store import WeChatCliStore
@@ -64,7 +64,7 @@ def _add_msg(
     ct: int = 0,
     table: str = MSG_TABLE,
 ) -> None:
-    conn.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?)", (local_id, local_type, ts, 1, content, ct))
+    insert_message(conn, table, local_id, local_type, ts, 1, content, ct)
 
 
 def _make_hardlink_db(db_path: Path) -> sqlite3.Connection:
@@ -94,16 +94,7 @@ def _make_msg_db(db_path: Path, table_name: str = MSG_TABLE) -> sqlite3.Connecti
     conn.execute("CREATE TABLE IF NOT EXISTS Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)")
     conn.execute("INSERT OR IGNORE INTO Name2Id (rowid, user_name) VALUES (1, 'wxid_alice')")
     if table_name:
-        conn.execute(f"""
-            CREATE TABLE IF NOT EXISTS {table_name} (
-                local_id INTEGER PRIMARY KEY,
-                local_type INTEGER,
-                create_time INTEGER,
-                real_sender_id INTEGER,
-                message_content BLOB,
-                WCDB_CT_message_content INTEGER
-            )
-        """)
+        create_msg_table(conn, table_name)
     conn.commit()
     return conn
 
@@ -726,7 +717,7 @@ def test_download_integer_message_content_returns_unsupported_item(
     _setup_wechat_env(monkeypatch, tmp_path, hardlink_db=None, msg_dbs=[(msg_db, MSG_TABLE)])
 
     mconn = _make_msg_db(msg_db)
-    mconn.execute(f"INSERT INTO {MSG_TABLE} VALUES (?, ?, ?, ?, ?, ?)", (708, 3, 1794285100, 1, 12345, 0))
+    insert_message(mconn, MSG_TABLE, 708, 3, 1794285100, 1, 12345)
     mconn.commit()
     mconn.close()
 

@@ -7,6 +7,7 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### New
 
 - **`line-reader` reports which message a reply quotes.** A reply carries `quoted: {author, time, text, is_self}` in `messages`, `search` and `recent`, where LINE messages always had `quoted: null` before. The original comes from LINE's database or, once LINE dropped it, from the Archive; when neither has it, all four fields are `null`. A quoted image, sticker or file shows its usual placeholder. `search` now matches quoted text and authors too, and emits `hit_in_quote` as `teams-reader` does. Messages already in the Archive gain `quoted` on the next refresh, as long as LINE Desktop still holds them (#65).
+- **`wechat-reader` reports what each message quotes and whether it mentions the user.** Every message in `messages`, `search` and `recent` has `quoted` (`{author, time, text, is_self}` with the full quoted text, or `null` when it quotes nothing), `mentions_me` and `mentions_all`. The original's author is looked up across all message databases. A fact that cannot be determined is `null`, and quote or mention data that cannot be read is listed in `failures`. `text` is unchanged, including its quote line cut at 160 characters (#68).
 
 ### Fixes
 

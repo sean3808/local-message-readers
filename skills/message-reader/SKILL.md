@@ -54,7 +54,9 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **Media and attachments**: export locally cached files, videos/thumbnails, and plaintext images with `wechat-reader download <message-id> --conversation <conversation> --to <folder> --time <time>`, taking `id` and `time` from the same message in `messages`/`search`/`recent` output (`<folder>` must be outside the WeChat account folder; `local_id` restarts per sharded database, so always pass `--time`; if omitted on an ambiguous `id` or unreadable shard, `download` fails closed with `alternatives` or `failures` as a safety net). Verify the matched message via `time` and `timestamp` in the output, and check each item's `status` and `reason` in the JSON: encrypted WeChat 4.x `.dat` images report `encrypted_unsupported` (no bytes are written to `<folder>`), and missing or ambiguous cache files report `not_found` or `ambiguous`.
 
-**Content the reader does not provide** (report "not provided by the reader"): some call states (an unanswered call appears only as a bare call tag), and encrypted WeChat 4.x `.dat` image contents (`download` reports `encrypted_unsupported`). A quoted reply has its `type` labelled as link/file, but the body text and the quote line that starts with `↳` themselves are correct.
+**Content the reader does not provide** (report "not provided by the reader"): some call states (an unanswered call appears only as a bare call tag), and encrypted WeChat 4.x `.dat` image contents (`download` reports `encrypted_unsupported`). A quoted reply has its `type` labelled as link/file, but its text is correct.
+
+**Quotes and mentions**: use `quoted` (`{author, time, text, is_self}`) for what a reply answers; it holds the full words, while the line in `text` that starts with `↳` is cut at 160 characters. Do not attribute the quoted words to the person quoting. `quoted.is_self` true means someone is answering the user. `mentions_me` is a mention of the user by name, `mentions_all` one of everyone. `null` in `author`, `is_self` or `mentions_me` means unknown: say so, never report it as "no".
 
 ## Teams
 

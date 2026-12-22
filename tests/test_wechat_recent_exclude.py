@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from conftest import settings_args
-from wechat_fakes import FakeWeChatStore
+from wechat_fakes import FakeWeChatStore, create_msg_table, insert_message
 
 from readers import wechat
 
@@ -25,53 +25,36 @@ def _make_wechat_dbs(db_path: Path, session_db_path: Path) -> None:
         "Msg_22222222222222222222222222222222",
         "Msg_33333333333333333333333333333333",
     ):
-        conn.execute(f"""
-            CREATE TABLE {table} (
-                local_id INTEGER PRIMARY KEY,
-                local_type INTEGER,
-                create_time INTEGER,
-                real_sender_id INTEGER,
-                message_content BLOB,
-                WCDB_CT_message_content INTEGER
-            )
-        """)
+        create_msg_table(conn, table)
 
     # Excluded group (12345678@chatroom): 1 before since, 3 in range
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (1, 1, base_ts - 3600, 1, "wxid_alice:\nBefore since", 0),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 1, 1, base_ts - 3600, 1, "wxid_alice:\nBefore since", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (2, 1, base_ts + 60, 1, "wxid_alice:\nExcluded 1", 0),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 2, 1, base_ts + 60, 1, "wxid_alice:\nExcluded 1", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (3, 1, base_ts + 180, 2, "wxid_bob:\nExcluded 2", 0),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 3, 1, base_ts + 180, 2, "wxid_bob:\nExcluded 2", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (4, 1, base_ts + 300, 1, "wxid_alice:\nExcluded 3", 0),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 4, 1, base_ts + 300, 1, "wxid_alice:\nExcluded 3", 0,
     )
 
     # Kept DM (wxid_alice): 2 in range
-    conn.execute(
-        "INSERT INTO Msg_22222222222222222222222222222222 VALUES (?, ?, ?, ?, ?, ?)",
-        (10, 1, base_ts + 120, 1, "Keep 1", 0),
+    insert_message(
+        conn, "Msg_22222222222222222222222222222222", 10, 1, base_ts + 120, 1, "Keep 1", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_22222222222222222222222222222222 VALUES (?, ?, ?, ?, ?, ?)",
-        (11, 1, base_ts + 240, 1, "Keep 2", 0),
+    insert_message(
+        conn, "Msg_22222222222222222222222222222222", 11, 1, base_ts + 240, 1, "Keep 2", 0,
     )
 
     # Official account (gh_0123abcd): 2 in range; must always be ignored by official-account filter
-    conn.execute(
-        "INSERT INTO Msg_33333333333333333333333333333333 VALUES (?, ?, ?, ?, ?, ?)",
-        (20, 1, base_ts + 150, 1, "Official 1", 0),
+    insert_message(
+        conn, "Msg_33333333333333333333333333333333", 20, 1, base_ts + 150, 1, "Official 1", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_33333333333333333333333333333333 VALUES (?, ?, ?, ?, ?, ?)",
-        (21, 1, base_ts + 270, 1, "Official 2", 0),
+    insert_message(
+        conn, "Msg_33333333333333333333333333333333", 21, 1, base_ts + 270, 1, "Official 2", 0,
     )
     conn.commit()
     conn.close()
