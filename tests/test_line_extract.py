@@ -81,7 +81,7 @@ def test_read_line_data_single_pass_classification_and_threads() -> None:
     assert snapshot.messages[1]["conversation_id"] == "sq_1"
     assert snapshot.messages[1]["thread_id"] == "thr_1"
     assert snapshot.messages[1]["is_self"] is True
-    assert snapshot.unavailable_conversations == {"u_alex"}
+    assert snapshot.stale_conversations == {"u_alex"}
     assert len(snapshot.failures) == 1
 
 

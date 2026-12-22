@@ -40,6 +40,14 @@ _Avoid_: backup, cache, database, save file
 Which kind of data an archived message was read from, for example the local Teams cache or the official Teams export file. One channel can have several read sources; "same read source" means different reads of the same kind of data, not the same channel.
 _Avoid_: source (confused with Channel), source platform, provider
 
+**Refresh**:
+One pass that reads a channel's local data and merges it into the archive before a query is answered. Only channels kept in the archive have one (Teams and LINE, not WeChat).
+_Avoid_: sync, update, reload
+
+**Partial refresh**:
+A refresh that merged what it could but did not read every conversation completely: at least one was skipped, or a message in it could not be read. Those are the **stale conversations**: their archived messages are still returned, and each is named with the time it was last read completely. A problem that loses no message does not make a refresh partial, and a refresh that cannot tell which conversation lost something is a failed one.
+_Avoid_: incomplete sync, refresh with errors
+
 ## Verification terms
 
 **Reference conversation**:

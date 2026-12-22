@@ -28,7 +28,7 @@ class AmbiguousConversation(ValueError):
         self.alternatives = [{"id": c["id"], "last_time": c["last_time"] or None} for c in candidates]
 
 
-def _resolve_conversation(archive: Archive, conversation_arg: str, unavailable: set[str]) -> dict[str, Any]:
+def _resolve_conversation(archive: Archive, conversation_arg: str) -> dict[str, Any]:
     """Resolve a LINE conversation by id or by an unambiguous display name."""
     conv = archive.get_conversation("line", conversation_arg)
     if conv is None:
@@ -38,8 +38,6 @@ def _resolve_conversation(archive: Archive, conversation_arg: str, unavailable: 
         if len(convs) > 1:
             raise AmbiguousConversation(conversation_arg, convs)
         conv = convs[0]
-    if conv["id"] in unavailable:
-        raise ValueError(f"LINE refresh could not read conversation '{conv['id']}'; use --no-refresh to read the archive")
     return conv
 
 
@@ -60,9 +58,9 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any], list[str], set[str]]:
+def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any], list[str]]:
     archive = Archive(args.archive_path)
-    refresh_outcome, refresh_failures, unavailable = refresh_line(
+    refresh_outcome, refresh_failures = refresh_line(
         archive,
         db_path=args.db_path,
         force_refresh=getattr(args, "refresh", False),
@@ -70,14 +68,14 @@ def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any]
     )
     if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
         raise LineRefreshError(refresh_outcome, refresh_failures)
-    return archive, refresh_outcome, refresh_failures, unavailable
+    return archive, refresh_outcome, refresh_failures
 
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     validate_query_args(args)
-    archive, refresh, failures, unavailable = _open_and_refresh(args)
+    archive, refresh, failures = _open_and_refresh(args)
     try:
-        result = _query(args, archive, unavailable)
+        result = _query(args, archive)
     except AmbiguousConversation as exc:
         result = {"error": str(exc), "alternatives": exc.alternatives}
     except ValueError as exc:
@@ -85,7 +83,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     return {**result, "refresh": refresh, "failures": failures}
 
 
-def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) -> dict[str, Any]:
+def _query(args: argparse.Namespace, archive: Archive) -> dict[str, Any]:
     include_official = get_setting("line_include_official_conversations") or ()
     excluded = get_setting("line_exclude_conversations") or ()
     folder_name: str | None = getattr(args, "folder", None)
@@ -106,11 +104,10 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
         args,
         archive,
         channel="line",
-        resolve_conversation=lambda arg: (_resolve_conversation(archive, arg, unavailable), []),
+        resolve_conversation=lambda arg: (_resolve_conversation(archive, arg), []),
         exclude_conversations=excluded,
         exclude_official=exclude_official,
         include_official_ids=include_official,
-        omit_conversations=unavailable,
         include_conversation_ids=include_conversation_ids,
         incremental_recent=True,
         format_time=format_line_time,
@@ -118,13 +115,11 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
     )
     if folder_name is not None and include_conversation_ids is not None:
         # LINE Desktop can list folder members it never synced locally; in_archive says how many can actually be read.
-        readable_members = archive.query_conversations(
-            "line", include_conversation_ids=include_conversation_ids, omit_conversations=unavailable
-        )
+        archived_members = archive.query_conversations("line", include_conversation_ids=include_conversation_ids)
         out["folder"] = {
             "name": folder_name,
             "conversations": len(include_conversation_ids),
-            "in_archive": len(readable_members),
+            "in_archive": len(archived_members),
         }
     return out
 

@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from readers.archive import Archive
 from readers.settings import get_setting
@@ -17,21 +17,19 @@ from readers.snapshot_dir import sweep_leftovers
 DEFAULT_REFRESH_MIN_INTERVAL_SECONDS = 120
 
 
-class RefreshOutcomeProtocol(Protocol):
-    """Structural contract for a channel's refresh callable return value."""
-
-    success: bool
-    failures: list[str]
-    error: str | None
-
-
 @dataclass
 class RefreshOutcome:
-    """Standard result returned by a channel's refresh callable."""
+    """Standard result returned by a channel's refresh callable.
+
+    `failures` holds every problem; `stale_conversations` holds the ids of the conversations that lost
+    something to one of them (skipped, or a message in them could not be read). Only the latter makes a
+    successful refresh partial.
+    """
 
     success: bool
     failures: list[str] = field(default_factory=list)
     error: str | None = None
+    stale_conversations: set[str] = field(default_factory=set)
 
 
 def _default_now() -> datetime:
@@ -98,10 +96,10 @@ def _execute_refresh(
     archive: Archive,
     channel: str,
     key: str,
-    refresh_fn: Callable[[], RefreshOutcomeProtocol],
+    refresh_fn: Callable[[], RefreshOutcome],
     now: Callable[[], datetime],
-) -> tuple[str, str | None, list[str]]:
-    """Run one cache refresh and own all throttle bookkeeping. Returns (status, error, failures).
+) -> tuple[str, RefreshOutcome]:
+    """Run one cache refresh and own all throttle bookkeeping. Returns (status, outcome).
 
     The throttle token is dropped when the refresh starts and, unless the refresh finished cleanly
     (success and no per-item failures), dropped again when it ends. A refresh that raises, is killed,
@@ -112,12 +110,13 @@ def _execute_refresh(
     try:
         outcome = refresh_fn()
         if not outcome.success:
-            error = outcome.error or (outcome.failures[0] if outcome.failures else "Cache refresh failed")
-            return "failed", error, list(outcome.failures)
+            return "failed", outcome
+        if outcome.stale_conversations:
+            return "partial", outcome
         if not outcome.failures:
             archive.set_clean_refresh(channel, now().timestamp(), key)
             clean = True
-        return "ok", None, list(outcome.failures)
+        return "ok", outcome
     finally:
         if not clean:
             archive.clear_clean_refresh(channel)
@@ -128,7 +127,7 @@ def run_refresh(
     channel: str,
     profile_key: str,
     archive: Archive,
-    refresh_fn: Callable[[], RefreshOutcomeProtocol],
+    refresh_fn: Callable[[], RefreshOutcome],
     force_refresh: bool = False,
     no_refresh: bool = False,
     now: Callable[[], datetime] = _default_now,
@@ -143,10 +142,8 @@ def run_refresh(
     if force_refresh and no_refresh:
         raise ValueError("--refresh and --no-refresh cannot be used together")
 
-    refresh_status = "ok"
-    refresh_error: str | None = None
     refresh_reason: str | None = None
-    refresh_failures: list[str] = []
+    outcome = RefreshOutcome(success=True)
     leftovers: dict[str, Any] | None = None
 
     if no_refresh:
@@ -158,9 +155,7 @@ def run_refresh(
     else:
         if snapshot_prefix is not None:
             leftovers = sweep_leftovers(snapshot_prefix).as_json()
-        refresh_status, refresh_error, refresh_failures = _execute_refresh(
-            archive, channel, profile_key, refresh_fn, now
-        )
+        refresh_status, outcome = _execute_refresh(archive, channel, profile_key, refresh_fn, now)
 
     current_up_to = archive.get_data_current_up_to(channel)
     refresh_outcome: dict[str, Any] = {
@@ -175,8 +170,12 @@ def run_refresh(
             f"The {label} cache has never been synced successfully; data currency is unknown"
         )
     if refresh_status == "failed":
-        refresh_outcome["error"] = refresh_error
+        refresh_outcome["error"] = outcome.error or next(iter(outcome.failures), "Cache refresh failed")
+    if refresh_status == "partial":
+        refresh_outcome["stale_conversations"] = archive.describe_stale_conversations(
+            channel, outcome.stale_conversations
+        )
     if leftovers:
         refresh_outcome["leftover_snapshots"] = leftovers
 
-    return refresh_outcome, refresh_failures
+    return refresh_outcome, list(outcome.failures)

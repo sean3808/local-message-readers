@@ -241,11 +241,6 @@ def _official_filter_sql(
     return f"(COALESCE({conv_alias}.is_official, 0) = 0 OR {conv_id_expr} IN ({placeholders}))", included
 
 
-def _omit_conversations_sql(column: str, ids: Collection[str]) -> str:
-    placeholders = ", ".join("?" for _ in ids)
-    return f" AND {column} NOT IN ({placeholders})" if ids else ""
-
-
 def _include_conversations_sql(column: str, ids: Collection[str] | None) -> tuple[str, list[str]]:
     if ids is None:
         return "", []
@@ -254,6 +249,11 @@ def _include_conversations_sql(column: str, ids: Collection[str] | None) -> tupl
         return " AND 0", []
     placeholders = ", ".join("?" for _ in unique)
     return f" AND {column} IN ({placeholders})", unique
+
+
+def sync_time_now() -> str:
+    """The current time the way sync times are stored: local ISO 8601 with offset, to the second."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def get_default_data_dir() -> Path:
@@ -567,6 +567,11 @@ class Archive:
                     WHERE sources LIKE '%"cache"%' AND last_seen_in_cache IS NULL
                 """)
 
+            # Migration: when each conversation was last read completely; unknown (NULL) until the next refresh reads it.
+            # last_seen_in_cache cannot stand in: it only says the conversation was listed, and is not set for LINE.
+            if "last_complete_read" not in conv_cols:
+                conn.execute("ALTER TABLE conversations ADD COLUMN last_complete_read TEXT")
+
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS sync_state (
                     channel TEXT NOT NULL,
@@ -649,7 +654,7 @@ class Archive:
         sync_time: str | None = None,
     ) -> None:
         """Record the sync status and time for the given channel and source."""
-        t = sync_time or datetime.now().astimezone().isoformat(timespec="seconds")
+        t = sync_time or sync_time_now()
         with closing(self._connect()) as conn:
             conn.execute(
                 """
@@ -662,6 +667,40 @@ class Archive:
                 (channel, source, t, status),
             )
             conn.commit()
+
+    def record_cache_read(self, channel: str, read: Collection[str], stale: Collection[str], read_at: str) -> None:
+        """Record a finished cache read: conversations in `read` but not in `stale` are complete up to `read_at`.
+
+        `read_at` is taken before the local data is copied, because later messages are not in the copy.
+        The channel's sync time moves only when nothing is stale, so it always means "every conversation reaches this time".
+        """
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "UPDATE conversations SET last_complete_read = ? WHERE channel = ? AND id IN (SELECT value FROM json_each(?))",
+                (read_at, channel, json.dumps(sorted(set(read) - set(stale)))),
+            )
+            conn.commit()
+        if not stale:
+            self.record_sync(channel, source="cache", status="ok", sync_time=read_at)
+
+    def describe_stale_conversations(self, channel: str, conversation_ids: Collection[str]) -> list[dict[str, Any]]:
+        """`[{id, name, last_synced_at}]` ordered by id; a conversation the Archive does not hold yet is named by its id."""
+        with closing(self._connect()) as conn:
+            rows = {
+                row["id"]: row
+                for row in conn.execute(
+                    "SELECT id, name, last_complete_read FROM conversations WHERE channel = ? AND id IN (SELECT value FROM json_each(?))",
+                    (channel, json.dumps(sorted(conversation_ids))),
+                )
+            }
+        return [
+            {
+                "id": cid,
+                "name": rows[cid]["name"] if cid in rows else cid,
+                "last_synced_at": rows[cid]["last_complete_read"] if cid in rows else None,
+            }
+            for cid in sorted(conversation_ids)
+        ]
 
     def get_data_current_up_to(self, channel: str) -> str | None:
         """Get the time up to which the data is current (ISO 8601 format).
@@ -854,7 +893,6 @@ class Archive:
         *,
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
-        omit_conversations: Collection[str] = (),
         include_conversation_ids: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
         """List conversations ordered by last message time."""
@@ -879,8 +917,6 @@ class Archive:
         inc_sql, inc_params = _include_conversations_sql("id", include_conversation_ids)
         query += inc_sql
         params.extend(inc_params)
-        query += _omit_conversations_sql("id", omit_conversations)
-        params.extend(omit_conversations)
 
         query += " ORDER BY last_message_timestamp DESC, id ASC"
         if limit is not None and limit > 0:
@@ -1578,7 +1614,6 @@ class Archive:
         *,
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
-        omit_conversations: Collection[str] = (),
         include_conversation_ids: Collection[str] | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Search messages by one or more keywords (OR semantics across readable text, link targets, attachment file names and quoted content).
@@ -1631,8 +1666,6 @@ class Archive:
             query += f" AND {official_sql}"
             params.extend(official_params)
 
-        query += _omit_conversations_sql("m.conversation_id", omit_conversations)
-        params.extend(omit_conversations)
         inc_sql, inc_params = _include_conversations_sql("m.conversation_id", include_conversation_ids)
         query += inc_sql
         params.extend(inc_params)
@@ -1704,7 +1737,6 @@ class Archive:
         *,
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
-        omit_conversations: Collection[str] = (),
         include_conversation_ids: Collection[str] | None = None,
         incremental: bool = False,
     ) -> tuple[list[dict[str, Any]], bool, int]:
@@ -1743,8 +1775,7 @@ class Archive:
         scope = f"m.channel = ? AND m.timestamp {comparison} ?{official_clause}"
         inc_sql, inc_params = _include_conversations_sql("m.conversation_id", include_conversation_ids)
         scope += inc_sql
-        scope += _omit_conversations_sql("m.conversation_id", omit_conversations)
-        query_params = [channel, since_ts, *official_params, *inc_params, *omit_conversations]
+        query_params = [channel, since_ts, *official_params, *inc_params]
         with closing(self._connect()) as conn:
             if incremental:
                 conn.execute("BEGIN")
@@ -1758,7 +1789,7 @@ class Archive:
                     """,
                     (*query_params, *excluded_ids),
                 ).fetchone()[0]
-                scope += _omit_conversations_sql("m.conversation_id", excluded_ids)
+                scope += f" AND m.conversation_id NOT IN ({placeholders})"
                 query_params.extend(excluded_ids)
             else:
                 excluded_count = 0

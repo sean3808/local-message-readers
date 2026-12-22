@@ -29,7 +29,7 @@ class LineSnapshotData:
     conversations: list[dict[str, Any]]
     messages: list[dict[str, Any]]
     failures: list[str]
-    unavailable_conversations: set[str]
+    stale_conversations: set[str]
     folders: dict[str, list[str]] = field(default_factory=dict)
     folder_error: str | None = None
 
@@ -202,7 +202,7 @@ def _extract_messages(
 
     messages: list[dict[str, Any]] = []
     failures: list[str] = []
-    unavailable_conversations: set[str] = set()
+    stale_conversations: set[str] = set()
     for r in conn.execute(
         "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata "
         "FROM _message ORDER BY _createdTime ASC, _id ASC"
@@ -217,7 +217,7 @@ def _extract_messages(
         conversation_id = thread_parents[chat_id_str] if thread_id is not None else chat_id_str
         if not mid:
             failures.append(f"LINE conversation {conversation_id} contains a message without an id")
-            unavailable_conversations.add(conversation_id)
+            stale_conversations.add(conversation_id)
             continue
 
         sender_id = str(r["_from"]) if r["_from"] else ""
@@ -234,7 +234,7 @@ def _extract_messages(
             time_iso, ts_sec = ts_ms_to_iso_and_sec(created_ms)
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
-            unavailable_conversations.add(conversation_id)
+            stale_conversations.add(conversation_id)
             continue
 
         msg: dict[str, Any] = {
@@ -257,7 +257,7 @@ def _extract_messages(
         if thread_id is not None:
             msg["thread_id"] = thread_id
         messages.append(msg)
-    return messages, failures, unavailable_conversations
+    return messages, failures, stale_conversations
 
 
 def _extract_conversations(
@@ -401,14 +401,14 @@ def read_line_data(conn: Any) -> LineSnapshotData:
     thread_parents = _read_thread_parents(conn, tables)
     contacts, sender_names = _load_contacts_and_senders(conn, tables)
     self_id = _read_self_id(conn, tables)
-    messages, failures, unavailable = _extract_messages(conn, tables, self_id, sender_names, thread_parents)
+    messages, failures, stale = _extract_messages(conn, tables, self_id, sender_names, thread_parents)
     conversations = _extract_conversations(conn, tables, contacts, set(thread_parents))
     folders, folder_error = _extract_folders(conn, tables)
     return LineSnapshotData(
         conversations=conversations,
         messages=messages,
         failures=failures,
-        unavailable_conversations=unavailable,
+        stale_conversations=stale,
         folders=folders,
         folder_error=folder_error,
     )

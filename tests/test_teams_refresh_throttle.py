@@ -259,9 +259,9 @@ def test_failed_refresh_does_not_suppress_next_query_within_interval(
 
 
 def _clean_outcome(failures: list[str]):
-    from readers.teams.snapshot import IngestOutcome
+    from readers.refresh import RefreshOutcome
 
-    return IngestOutcome(success=True, failures=failures)
+    return RefreshOutcome(success=True, failures=failures)
 
 
 def test_refresh_that_raises_leaves_no_token(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

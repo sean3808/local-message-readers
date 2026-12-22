@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from readers.archive import Archive
+from readers.archive import Archive, sync_time_now
 from readers.line.db import TEMP_PREFIX, open_line_snapshot, resolve_line_db_path
 from readers.line.extract import read_line_data
 from readers.line.keycache import get_line_key_cache_path
@@ -22,11 +21,6 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-@dataclass
-class LineIngestOutcome(RefreshOutcome):
-    unavailable_conversations: set[str] = field(default_factory=set)
-
-
 class LineRefreshError(RuntimeError):
     def __init__(self, refresh: dict[str, Any], failures: list[str]):
         super().__init__(refresh["error"])
@@ -34,24 +28,24 @@ class LineRefreshError(RuntimeError):
         self.failures = failures
 
 
-def ingest_line(archive: Archive, db_path: Path, cleanup_failures: list[str]) -> LineIngestOutcome:
+def ingest_line(archive: Archive, db_path: Path, cleanup_failures: list[str]) -> RefreshOutcome:
     """Read conversations and messages from a LINE database snapshot and merge them into the archive.
 
     A snapshot that cannot be deleted is added to `cleanup_failures`, so the caller has it even when this raises.
     """
     cache_path = get_line_key_cache_path(archive.db_path)
+    read_at = sync_time_now()
     with open_line_snapshot(db_path, cache_path=cache_path, failures=cleanup_failures) as conn:
         snapshot = read_line_data(conn)
     archive.ingest_conversations(CHANNEL, snapshot.conversations, source="local")
     archive.ingest_messages(CHANNEL, snapshot.messages, source="local")
     archive.replace_channel_folders(CHANNEL, snapshot.folders, error=snapshot.folder_error)
-    # An undeletable copy does not make the data that was read incomplete
-    if not snapshot.failures:
-        archive.record_sync(channel=CHANNEL, source="cache")
-    return LineIngestOutcome(
+    read = {c["id"] for c in snapshot.conversations} | {m["conversation_id"] for m in snapshot.messages}
+    archive.record_cache_read(CHANNEL, read, snapshot.stale_conversations, read_at)
+    return RefreshOutcome(
         success=True,
         failures=snapshot.failures,
-        unavailable_conversations=snapshot.unavailable_conversations,
+        stale_conversations=snapshot.stale_conversations,
     )
 
 
@@ -62,8 +56,8 @@ def refresh_line(
     force_refresh: bool = False,
     no_refresh: bool = False,
     now: Callable[[], datetime] | None = None,
-) -> tuple[dict[str, Any], list[str], set[str]]:
-    """Refresh the LINE archive and report freshness, failures and unavailable conversations."""
+) -> tuple[dict[str, Any], list[str]]:
+    """Refresh the LINE archive and report freshness and failures."""
     resolved_db_path = None
     initial_error: str | None = None
     source_failed = False
@@ -76,7 +70,6 @@ def refresh_line(
             initial_error = str(exc)
             source_failed = True
     clock = _now if now is None else now
-    unavailable_conversations: set[str] = set()
     cleanup_failures: list[str] = []
 
     def _do_refresh() -> RefreshOutcome:
@@ -91,7 +84,6 @@ def refresh_line(
             err = str(exc)
             return RefreshOutcome(success=False, failures=[err, *cleanup_failures], error=err)
         outcome.failures = outcome.failures + cleanup_failures
-        unavailable_conversations.update(outcome.unavailable_conversations)
         return outcome
 
     status, failures = run_refresh(
@@ -105,9 +97,6 @@ def refresh_line(
         channel_label=CHANNEL_LABEL,
         snapshot_prefix=TEMP_PREFIX,
     )
-    # "partial" means unread rows; an undeletable copy is reported in failures but the data is complete
-    if status["status"] == "ok" and len(failures) > len(cleanup_failures):
-        status["status"] = "partial"
     if source_failed:
         raise LineRefreshError(status, failures)
-    return status, failures, unavailable_conversations
+    return status, failures

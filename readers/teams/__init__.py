@@ -14,7 +14,6 @@ from readers.teams.normalizer import (
 from readers.teams.snapshot import (
     DEFAULT_PROFILE_REL,
     TEMP_PREFIX,
-    IngestOutcome,
     SnapshotError,
     get_tfl_profile_dir,
     ingest_cache,
@@ -25,7 +24,6 @@ from readers.teams.snapshot import (
 __all__ = [
     "DEFAULT_PROFILE_REL",
     "TEMP_PREFIX",
-    "IngestOutcome",
     "SnapshotError",
     "_clean_str",
     "_iso_from_ms",
