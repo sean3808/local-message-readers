@@ -1,7 +1,7 @@
 # Security Policy
 
-The readers decrypt local chat data, keep the WeChat and LINE database keys on disk and, for Teams
-attachments, hold a Microsoft Graph credential. Security reports are taken seriously.
+The readers decrypt local chat data, rely on WeChat and LINE database keys kept on disk and, for
+Teams attachments, hold a Microsoft Graph credential. Security reports are taken seriously.
 
 ## Reporting a vulnerability
 

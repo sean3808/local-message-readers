@@ -8,7 +8,7 @@ The three READMEs (`README.md`, `README.zh-TW.md`, `README.zh-CN.md`) are update
 
 ## Public home
 
-This repository is the public home of the project (ADR-0009). In the docs, `#NNN` is an issue or pull request of this repository, except `#32` in ADR-0008, `#36` in ADR-0009 and any number marked "private era": those tickets are from before the repository went public and cannot be resolved here. In code comments and docstrings a number may be from either era; it is this repository's only if the issue's subject matches. Issues, PRs and commits carry only fictional data: never put real conversations, names, account IDs or machine paths in them.
+This repository is the public home of the project (ADR-0009). In the docs, `#NNN` is an issue or pull request of this repository, except `#32` in ADR-0008, `#36` in ADR-0009 and any number marked "private era": those tickets are from before the repository went public and cannot be resolved here. A number marked "upstream" belongs to the upstream project. In code comments and docstrings a number may be from either era; it is this repository's only if the issue's subject matches. Issues, PRs and commits carry only fictional data: never put real conversations, names, account IDs or machine paths in them.
 
 ## Readers
 
@@ -71,7 +71,7 @@ A problem that loses no message (a degraded field whose message was kept, a dama
 
 ## Settings file
 
-Personal settings (backup destination, own Teams identity, location of the commit blocklist, archive and profile paths, targets of the real-data smoke tests) all live in `%LOCALAPPDATA%\local-message-readers\settings.toml` (the same folder as the default archive); environment variables are not used for settings. Copy `settings.example.toml` there as `settings.toml` and fill in your own values. A `settings.toml` in the repo root is not read (the readers warn about one, and `.gitignore` keeps it from being committed). `settings.example.toml` is tracked and explains every key.
+Personal settings (backup destination, own Teams identity, location of the commit blocklist, archive and profile paths, targets of the real-data smoke tests) all live in `%LOCALAPPDATA%\local-message-readers\settings.toml` (the same folder as the default archive); environment variables are not used for settings. Copy `settings.example.toml` there as `settings.toml` and fill in your own values. A `settings.toml` in the repo root is not read (the readers warn about one when run from the checkout, and `.gitignore` keeps it from being committed). `settings.example.toml` is tracked and explains every key.
 
 - Every entry point (`teams-reader`, `wechat-reader`, `line-reader`, `python -m readers.backup`, `scripts/check_commit_blocklist.py`) accepts `--settings <file>` to read another settings file; no `settings.toml` means no value is set.
 - Command-line parameters (`--archive-path`, `--profile-dir`, `--dest`) take precedence over the settings file.
