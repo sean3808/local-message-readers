@@ -1,19 +1,34 @@
 """WeChat reader smoke: runs the real dependencies (local WeChat data + keys), asserting structure only, never content (issue #4).
 
 Run this first after a WeChat upgrade. When the keys are missing it skips explicitly and explains how to fix that, never passing silently.
+
+It also covers the two features that read WeChat's internal file layout: the backup snapshot and `download` (issue #21).
+Those checks report counts, reason codes and timings only: a failed `assert` or an unexpected exception would print
+names, ids or paths, so they fail through `pytest.fail(..., pytrace=False)`.
 """
 
+import contextlib
+import functools
 import glob
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections import Counter
+from pathlib import Path
 
 import pytest
 from conftest import real_smoke_settings, settings_args
+from wechat_cli.core.config import load_config
+from wechat_cli.core.crypto import PAGE_SZ, decrypt_page, decrypt_wal, full_decrypt
+from wechat_cli.core.key_utils import get_key_info, strip_key_metadata
 
 from readers.wechat_store import TEMP_PREFIX
+from readers.wechat_wal import read_file_shared, read_snapshot
 
 KEYS = os.path.expanduser("~/.wechat-cli/all_keys.json")
 
@@ -25,15 +40,61 @@ pytestmark = pytest.mark.skipif(
 MESSAGE_KEYS = {"id", "conversation_id", "time", "timestamp", "sender_id", "sender", "is_self", "type", "text",
                 "quoted", "mentions_me", "mentions_all"}
 
+# How many times a database that changes while being compared is tried again
+SNAPSHOT_ATTEMPTS = 5
+# The download check samples the newest candidates among this many messages, stopping at the first success of each kind.
+# Only about one image in ten has a row in hardlink.db, hence the larger image sample.
+RECENT_LIMIT = 5000
+SAMPLE_SIZE = {"file": 20, "image": 60}
+FOUND_STATUSES = {"file": {"resolved"}, "image": {"resolved", "encrypted_unsupported"}}
 
-def run(*args):
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+@contextlib.contextmanager
+def private_folder():
+    """A temp folder of this test, deleted on exit; everything decrypted or downloaded stays inside one."""
+    folder = tempfile.mkdtemp(prefix="wechat-smoke-")
+    try:
+        yield Path(folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        if os.path.exists(folder):
+            pytest.fail("a temp folder of the smoke test could not be deleted", pytrace=False)
+
+
+def counts_only(check):
+    """Report an unexpected exception by class and line only: its message may carry a path or an id."""
+
+    @functools.wraps(check)
+    def wrapper():
+        try:
+            check()
+            return
+        except Exception as e:  # noqa: BLE001
+            tb = e.__traceback__
+            lines = []
+            while tb is not None:
+                if tb.tb_frame.f_code.co_filename == __file__:
+                    lines.append(tb.tb_lineno)
+                tb = tb.tb_next
+            summary = f"unexpected {type(e).__name__} at line {lines[-1]}"
+        pytest.fail(summary, pytrace=False)
+
+    return wrapper
+
+
+def run(temp, *args):
+    # The reader's decrypted files go to the temp folder of this test, so other runs on this computer do not show up there
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
     # Always pass --settings pointing at a temporary empty settings file; never read the real settings.toml
     with tempfile.TemporaryDirectory(prefix="wechat-smoke-settings-") as folder:
         settings = settings_args(folder, archive_path=None, profile_dir=None, backup_dest=None)
         p = subprocess.run([sys.executable, "-m", "readers.wechat", *settings, *args],
                            capture_output=True, encoding="utf-8", env=env, check=False)
     return p.returncode, json.loads(p.stdout)
+
+
+def leftover_count(temp):
+    return len(glob.glob(os.path.join(glob.escape(str(temp)), TEMP_PREFIX + "*")))
 
 
 def assert_messages(messages):
@@ -51,33 +112,161 @@ def assert_messages(messages):
 
 
 def test_conversations_messages_search():
-    code, out = run("conversations", "--limit", "10")
-    assert code == 0, out
-    convs = out["conversations"]
-    assert convs and all(c["id"] for c in convs)
+    with private_folder() as temp:
+        code, out = run(temp, "conversations", "--limit", "10")
+        assert code == 0, out
+        convs = out["conversations"]
+        assert convs and all(c["id"] for c in convs)
 
-    code, out = run("messages", convs[0]["id"], "--limit", "20")
-    assert code == 0, out
-    assert out["conversation"]["id"] == convs[0]["id"]
-    assert out["failures"] == []
-    assert_messages(out["messages"])
+        code, out = run(temp, "messages", convs[0]["id"], "--limit", "20")
+        assert code == 0, out
+        assert out["conversation"]["id"] == convs[0]["id"]
+        assert out["failures"] == []
+        assert_messages(out["messages"])
 
-    # U+7684, a very common Chinese character, so a search over real data is likely to hit
-    code, out = run("search", "\u7684", "--limit", "5")
-    assert code == 0, out
-    assert out["failures"] == []
-    assert_messages(out["messages"])
+        # U+7684, a very common Chinese character, so a search over real data is likely to hit
+        code, out = run(temp, "search", "\u7684", "--limit", "5")
+        assert code == 0, out
+        assert out["failures"] == []
+        assert_messages(out["messages"])
 
-    code, out = run("recent", "--since", "2000-01-01", "--limit", "5")
-    assert code == 0, out
-    assert out["failures"] == [] and out["truncated"] is True
-    assert_messages(out["messages"])
-    assert len(out["messages"]) == 5
+        code, out = run(temp, "recent", "--since", "2000-01-01", "--limit", "5")
+        assert code == 0, out
+        assert out["failures"] == [] and out["truncated"] is True
+        assert_messages(out["messages"])
+        assert len(out["messages"]) == 5
 
-    leftovers = glob.glob(os.path.join(tempfile.gettempdir(), TEMP_PREFIX + "*"))
-    assert not leftovers, f"the decrypted cache should be deleted after every run: {leftovers}"
+        leftovers = leftover_count(temp)
+        assert not leftovers, f"the decrypted cache should be deleted after every run: {leftovers} left"
 
 
 def test_unknown_conversation_is_an_error():
-    code, out = run("messages", "nonexistent-conversation-zzz")
-    assert code == 1 and "error" in out
+    with private_folder() as temp:
+        code, out = run(temp, "messages", "nonexistent-conversation-zzz")
+        assert code == 1 and "error" in out
+
+
+def _source_digest(db):
+    """Digest of a database and its WAL as stored. Sizes and mtimes can stay equal across a write on Windows."""
+    digests = []
+    for path in (db, Path(f"{db}-wal")):
+        digests.append(hashlib.sha256(read_file_shared(path)).digest() if path.exists() else None)
+    return digests
+
+
+def _snapshot_matches_upstream(db, key, folder):
+    """Whether the decrypted backup snapshot is byte-identical to the upstream decryption of the same database."""
+    snapshot, upstream = folder / "snapshot.db", folder / "upstream.db"
+    try:
+        pages = read_snapshot(db)
+        with open(snapshot, "wb") as f:
+            for pgno, start in enumerate(range(0, len(pages), PAGE_SZ), start=1):
+                f.write(decrypt_page(key, pages[start:start + PAGE_SZ], pgno))
+        full_decrypt(str(db), str(upstream), key)
+        decrypt_wal(f"{db}-wal", str(upstream), key)
+        return snapshot.read_bytes() == upstream.read_bytes()
+    finally:
+        snapshot.unlink(missing_ok=True)
+        upstream.unlink(missing_ok=True)
+
+
+def _compare_database(db, key, folder):
+    """"identical", "different", an exception class name, or "never_held_still"."""
+    for _ in range(SNAPSHOT_ATTEMPTS):
+        try:
+            before = _source_digest(db)
+            try:
+                verdict = "identical" if _snapshot_matches_upstream(db, key, folder) else "different"
+            except Exception as e:  # noqa: BLE001
+                verdict = type(e).__name__
+            if _source_digest(db) == before:
+                return verdict
+        except OSError:  # being replaced right now: count it as a change and retry
+            pass
+        time.sleep(1)
+    return "never_held_still"
+
+
+@counts_only
+def test_backup_snapshot_matches_upstream_decryption():
+    started = time.monotonic()
+    db_dir = Path(load_config()["db_dir"])
+    with open(KEYS, encoding="utf-8") as f:
+        keys = strip_key_metadata(json.load(f))
+    databases = sorted(db_dir.rglob("*.db"))
+    verdicts = Counter()
+    with private_folder() as folder:
+        for db in databases:
+            info = get_key_info(keys, str(db.relative_to(db_dir)))
+            verdicts[_compare_database(db, bytes.fromhex(info["enc_key"]), folder) if info else "no_key"] += 1
+
+    summary = f"{len(databases)} databases, {dict(verdicts)}, {time.monotonic() - started:.1f} s"
+    print(f"\nsnapshot check: {summary}")
+    if not databases or set(verdicts) - {"identical", "never_held_still", "no_key"}:
+        pytest.fail(f"backup snapshot check: {summary}", pytrace=False)
+    if set(verdicts) != {"identical"}:
+        pytest.skip(f"backup snapshot not verified: {summary}")
+
+
+def _candidate_kind(message):
+    if message["type"] == "\u56fe\u7247":  # the upstream label of an image
+        return "image"
+    if message["type"] == "\u94fe\u63a5/\u6587\u4ef6" and message["text"].startswith("[\u6587\u4ef6]"):
+        return "file"
+    return None
+
+
+def _try_download(temp, message, kind):
+    """Download one candidate. Returns (found, violates_contract, outcome labels made of status and reason codes)."""
+    dest = Path(tempfile.mkdtemp(dir=temp))
+    try:
+        code, out = run(temp, "download", str(message["id"]), "--conversation", message["conversation_id"],
+                        "--to", str(dest), "--time", message["time"])
+        if "items" not in out:
+            return False, any(dest.iterdir()), ["error"]
+        items = out["items"]
+        resolved = [item for item in items if item["status"] == "resolved"]
+        written = sorted(path.name for path in dest.iterdir())
+        # Bytes are written for resolved items only, and the exit code says whether there is one
+        violates = written != sorted(item["name"] for item in resolved) or (code == 0) != bool(resolved)
+        found = any(item["kind"] == kind and item["status"] in FOUND_STATUSES[kind] for item in items)
+        return found, violates, [f"{item['status']}/{item['reason']}" for item in items]
+    finally:
+        shutil.rmtree(dest, ignore_errors=True)
+
+
+@counts_only
+def test_download_finds_cached_media():
+    started = time.monotonic()
+    with private_folder() as temp:
+        code, out = run(temp, "recent", "--since", "2000-01-01", "--limit", str(RECENT_LIMIT))
+        if code != 0:
+            pytest.fail(f"download check: recent exited with {code}", pytrace=False)
+        candidates = {kind: [] for kind in SAMPLE_SIZE}
+        for message in reversed(out["messages"]):  # newest first
+            kind = _candidate_kind(message)
+            if kind and len(candidates[kind]) < SAMPLE_SIZE[kind]:
+                candidates[kind].append(message)
+
+        tried, outcomes = dict.fromkeys(SAMPLE_SIZE, 0), {kind: Counter() for kind in SAMPLE_SIZE}
+        found, violations = dict.fromkeys(SAMPLE_SIZE, False), 0
+        for kind, messages in candidates.items():
+            for message in messages:
+                found[kind], violates, labels = _try_download(temp, message, kind)
+                tried[kind] += 1
+                outcomes[kind].update(labels)
+                violations += violates
+                if found[kind]:
+                    break
+        leftovers = leftover_count(temp)
+
+    summary = "; ".join(
+        f"{kind}: tried {tried[kind]} of {len(candidates[kind])} candidates, found {found[kind]}, {dict(outcomes[kind])}"
+        for kind in SAMPLE_SIZE
+    )
+    summary += f"; contract violations {violations}; leftovers {leftovers}; {time.monotonic() - started:.1f} s"
+    print(f"\ndownload check: {summary}")
+    if violations or leftovers or any(candidates[kind] and not found[kind] for kind in SAMPLE_SIZE):
+        pytest.fail(f"download check: {summary}", pytrace=False)
+    if not all(found.values()):
+        pytest.skip(f"download not verified, no candidate of a kind: {summary}")

@@ -12,6 +12,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 - **The `message-reader` skill ships with the installed readers.** `uv tool install` now includes the skill, and the new command `message-reader-skill-path` prints its folder. Link your agent's skills folder to that path and a `uv tool install --reinstall` updates the skill together with the readers. Installing creates no link, and an existing link to `<repo>/skills/message-reader` keeps working but still follows the clone; to switch, remove the link and create it again (see the README). A copy of the skill made by hand can be replaced by the link (#78).
 
+### Internal
+
+- **The WeChat post-upgrade smoke test also covers backup snapshots and `download`.** With `wechat = true` under `[smoke]`, `tests/test_wechat_smoke.py` compares the decrypted backup snapshot of every database byte for byte with the upstream decryption, and runs `download` on recent file and image messages, so a changed media layout turns the test red instead of reading as "not cached". The test keeps the reader's temp files in its own folder, so another reader running at the same time no longer turns it red (#21).
+
 ## [0.5.0] - 2026-12-22
 
 ### New
