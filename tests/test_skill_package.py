@@ -19,6 +19,16 @@ def test_working_tree_prints_the_checkout_skill(capsys: pytest.CaptureFixture[st
     assert capsys.readouterr().out == f"{ROOT / 'skills' / 'message-reader'}\n"
 
 
+def test_skill_frontmatter_values_need_no_yaml_quoting() -> None:
+    """An unquoted value with ": " in it is a YAML error, and a strict loader then drops the description."""
+    lines = (ROOT / "skills" / "message-reader" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "---"
+    fields = dict(line.split(": ", 1) for line in lines[1 : lines.index("---", 1)])
+    assert fields["name"] == "message-reader"
+    assert fields["description"].strip()
+    assert [key for key, value in fields.items() if ": " in value or " #" in value] == []
+
+
 def installed_module(site: Path):
     """skill_path as it sits in an installed package."""
     package = site / "readers"
