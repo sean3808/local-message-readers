@@ -23,6 +23,9 @@ Teams keeps only a rolling window of recent messages in its cache, and LINE Desk
 - **Teams personal accounts only.** Messages of a company or school work account cannot be read.
 - **Only what is already on this computer.** If the desktop app was closed or logged out for a while, the messages from that time are not fetched for you. Sync the chat history between your phone and the desktop app first. The readers cannot tell whether the data is complete, so compare the newest message with your phone when it matters.
 - **Not supported:** some WeChat call states, encrypted WeChat 4.x `.dat` images (`wechat-reader download` reports `encrypted_unsupported` rather than decrypting them), and LINE media/file download.
+- **Unofficial.** This project is not affiliated with or endorsed by WeChat, LINE or Microsoft.
+- **Platform terms.** The LINE and WeChat keys are read from the memory of the running application, which may conflict with the platform's terms of use.
+- **Other people's messages.** What an agent reads, including messages written by others, enters the AI model's context. Consider whether they would consent.
 
 ## Install (for non-developers)
 

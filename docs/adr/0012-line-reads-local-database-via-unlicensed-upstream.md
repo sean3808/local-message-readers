@@ -10,6 +10,10 @@ ADR-0002 assumed that LINE's encrypted message store left GUI automation as the 
 - **Use the upstream's MCP server, or its query layer** — rejected. The MCP layer adds a chat allowlist and output quotas that contradict ADR-0001, and on LINE 26.6 its classification is already wrong (official accounts go undetected, OpenChat threads appear as unknown chats).
 - **Read LINE live without an archive, like WeChat** — rejected. LINE does not guarantee that history comes back after a computer replacement, so preservation is needed.
 
+## Fallback, not built
+
+Should the database become unreadable, on-screen text could be read through UI Automation without any input. It does not occupy the computer, but sees only what is displayed, and reading minimized windows is untested. It is recorded here and not to be built now.
+
 ## Consequences
 
 - ADR-0002 still governs any future GUI automation; only its LINE premise is obsolete.
