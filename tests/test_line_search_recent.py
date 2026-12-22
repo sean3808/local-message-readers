@@ -53,6 +53,11 @@ def _create_line_db(path: Path) -> None:
                 _squareMid TEXT,
                 _name TEXT
             );
+            CREATE TABLE _square (
+                _mid TEXT PRIMARY KEY,
+                _name TEXT,
+                _myMemberId TEXT
+            );
             CREATE TABLE _squareMember (
                 _squareMemberMid TEXT PRIMARY KEY,
                 _displayName TEXT

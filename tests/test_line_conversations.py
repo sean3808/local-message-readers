@@ -55,6 +55,11 @@ def _create_encrypted_line_db(path: Path, passphrase: str = TEST_PASSPHRASE, *, 
                 _squareMid TEXT,
                 _name TEXT
             );
+            CREATE TABLE _square (
+                _mid TEXT PRIMARY KEY,
+                _name TEXT,
+                _myMemberId TEXT
+            );
             CREATE TABLE _squareMember (
                 _squareMemberMid TEXT PRIMARY KEY,
                 _displayName TEXT

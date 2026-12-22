@@ -55,14 +55,37 @@ def _table_columns(conn: Any, table: str) -> set[str]:
     return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def _read_self_id(conn: Any, tables: set[str]) -> str | None:
-    if "_profile" not in tables:
-        return None
-    row = next(iter(conn.execute("SELECT _mid FROM _profile LIMIT 1")), None)
-    if not row:
-        return None
-    mid = row["_mid"]
-    return str(mid) if mid else None
+@dataclass(frozen=True)
+class OwnIds:
+    """The user's ids: one account id, plus a separate member id in each OpenChat community."""
+
+    account_id: str | None
+    openchat_member_ids: dict[str, str | None]
+
+    def in_conversation(self, conversation_id: str) -> str | None:
+        """The user's id in a conversation (for a thread, its parent room), or None when unknown.
+
+        An OpenChat community without a known member id is None, never the account id,
+        which does not identify anyone there.
+        """
+        if conversation_id in self.openchat_member_ids:
+            return self.openchat_member_ids[conversation_id]
+        return self.account_id
+
+
+def _read_own_ids(conn: Any, tables: set[str]) -> OwnIds:
+    account_id = None
+    if "_profile" in tables:
+        row = next(iter(conn.execute("SELECT _mid FROM _profile LIMIT 1")), None)
+        account_id = str(row["_mid"]) if row and row["_mid"] else None
+    member_ids: dict[str, str | None] = {}
+    if "_squareChat" in tables:
+        for r in conn.execute(
+            "SELECT c._squareChatMid, s._myMemberId "
+            "FROM _squareChat c LEFT JOIN _square s ON s._mid = c._squareMid"
+        ):
+            member_ids[str(r["_squareChatMid"])] = str(r["_myMemberId"]) if r["_myMemberId"] else None
+    return OwnIds(account_id, member_ids)
 
 
 _CONTACT_NAME_COLUMNS = ("_friendDetail", "_displayNameOverridden", "_targetProfileDetail", "_displayName")
@@ -193,7 +216,7 @@ def _normalize_content(
 def _extract_messages(
     conn: Any,
     tables: set[str],
-    self_id: str | None,
+    own_ids: OwnIds,
     sender_names: dict[str, str],
     thread_parents: dict[str, str],
 ) -> tuple[list[dict[str, Any]], list[str], set[str]]:
@@ -222,7 +245,8 @@ def _extract_messages(
 
         sender_id = str(r["_from"]) if r["_from"] else ""
         sender = sender_names.get(sender_id) or sender_id
-        is_self = bool(self_id and sender_id == self_id)
+        own_id = own_ids.in_conversation(conversation_id)
+        is_self = own_id is not None and sender_id == own_id
 
         ct_raw = r["_contentType"]
         try:
@@ -400,8 +424,8 @@ def read_line_data(conn: Any) -> LineSnapshotData:
     tables = _existing_tables(conn)
     thread_parents = _read_thread_parents(conn, tables)
     contacts, sender_names = _load_contacts_and_senders(conn, tables)
-    self_id = _read_self_id(conn, tables)
-    messages, failures, stale = _extract_messages(conn, tables, self_id, sender_names, thread_parents)
+    own_ids = _read_own_ids(conn, tables)
+    messages, failures, stale = _extract_messages(conn, tables, own_ids, sender_names, thread_parents)
     conversations = _extract_conversations(conn, tables, contacts, set(thread_parents))
     folders, folder_error = _extract_folders(conn, tables)
     return LineSnapshotData(

@@ -51,6 +51,11 @@ def _create_line_messages_db(path: Path, *, include_profile: bool = True) -> Non
                 _squareMid TEXT,
                 _name TEXT
             );
+            CREATE TABLE _square (
+                _mid TEXT PRIMARY KEY,
+                _name TEXT,
+                _myMemberId TEXT
+            );
             CREATE TABLE _squareMember (
                 _squareMemberMid TEXT PRIMARY KEY,
                 _displayName TEXT
@@ -91,6 +96,10 @@ def _create_line_messages_db(path: Path, *, include_profile: bool = True) -> Non
             INSERT INTO _squareChat VALUES
                 ('s_open_main', 'sq_fictional', 'Fictional OpenChat'),
                 ('s_open_subtalk', 'sq_fictional', 'Fictional Sub-Talk');
+        """)
+        conn.execute("""
+            INSERT INTO _square VALUES
+                ('sq_fictional', 'Fictional Community', 'm_sq_self');
         """)
         conn.execute("""
             INSERT INTO _squareMember VALUES
@@ -220,6 +229,117 @@ def test_is_self_false_when_profile_missing(tmp_path, monkeypatch, capsys):
     assert code == 0
     msgs = json.loads(capsys.readouterr().out)["messages"]
     assert all(m["is_self"] is False for m in msgs)
+
+
+def _add_own_openchat_messages(db_file: Path) -> None:
+    """Add own and foreign messages to an OpenChat room, its thread, its sub-talk and a second community."""
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute("""
+            INSERT INTO _square VALUES ('sq_other', 'Other Community', 'm_other_self');
+            INSERT INTO _squareChat VALUES ('s_other_main', 'sq_other', 'Other OpenChat');
+            INSERT INTO _chat VALUES ('s_other_main', 1761297400000, 0);
+            INSERT INTO _message VALUES
+                ('msg_own_main', 's_open_main', 'm_sq_self', 1761297300000, 'Own in room', 0, NULL),
+                ('msg_own_thread', 't_thread_1', 'm_sq_self', 1761297310000, 'Own in thread', 0, NULL),
+                ('msg_own_sub', 's_open_subtalk', 'm_sq_self', 1761297320000, 'Own in sub-talk', 0, NULL),
+                ('msg_own_other', 's_other_main', 'm_other_self', 1761297330000, 'Own in other', 0, NULL),
+                ('msg_foreign_id', 's_other_main', 'm_sq_self', 1761297340000, 'Id of first community', 0, NULL);
+        """)
+    finally:
+        conn.close()
+
+
+def _is_self_by_id(settings_file: Path, conversation: str, capsys, *flags: str) -> dict[str, bool]:
+    assert line_main(["--settings", str(settings_file), *flags, "messages", conversation]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["refresh"]["status"] in {"ok", "skipped"}
+    assert payload["failures"] == []
+    assert payload["conversation"]["id"] == conversation
+    return {m["id"]: m["is_self"] for m in payload["messages"]}
+
+
+def test_own_openchat_messages_use_the_member_id_of_their_community(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_line_messages_db(db_file)
+    _add_own_openchat_messages(db_file)
+    settings_file = write_settings(tmp_path, archive_path=tmp_path / "archive.db", line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+
+    assert _is_self_by_id(settings_file, "s_open_main", capsys) == {
+        "msg_open_root": False,
+        "msg_open_reply": False,
+        "msg_own_main": True,
+        "msg_own_thread": True,
+    }
+    assert _is_self_by_id(settings_file, "s_open_subtalk", capsys) == {"msg_open_sub": False, "msg_own_sub": True}
+    # A member id only identifies the user in its own community
+    assert _is_self_by_id(settings_file, "s_other_main", capsys) == {"msg_own_other": True, "msg_foreign_id": False}
+
+    # The fixture reaches a thread reply: it is reported in the parent room with its thread id
+    assert line_main(["--settings", str(settings_file), "messages", "s_open_main"]) == 0
+    messages = json.loads(capsys.readouterr().out)["messages"]
+    assert {m["id"]: m.get("thread_id") for m in messages if m["is_self"]} == {
+        "msg_own_main": None,
+        "msg_own_thread": "t_thread_1",
+    }
+
+
+def test_archived_openchat_messages_gain_is_self_once_the_member_id_is_known(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_line_messages_db(db_file)
+    _add_own_openchat_messages(db_file)
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute("UPDATE _square SET _myMemberId = NULL WHERE _mid = 'sq_fictional'")
+        conn.execute("DELETE FROM _square WHERE _mid = 'sq_other'")
+    finally:
+        conn.close()
+    settings_file = write_settings(tmp_path, archive_path=tmp_path / "archive.db", line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+
+    # A missing member id, or a missing community row, does not fail the read; the Archive now holds the wrong value
+    before = _is_self_by_id(settings_file, "s_open_main", capsys)
+    assert before["msg_own_main"] is False
+    assert before["msg_own_thread"] is False
+    assert _is_self_by_id(settings_file, "s_other_main", capsys) == {"msg_own_other": False, "msg_foreign_id": False}
+
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute("UPDATE _square SET _myMemberId = 'm_sq_self' WHERE _mid = 'sq_fictional'")
+    finally:
+        conn.close()
+    assert _is_self_by_id(settings_file, "s_open_main", capsys, "--no-refresh") == before
+
+    assert _is_self_by_id(settings_file, "s_open_main", capsys, "--refresh") == {
+        "msg_open_root": False,
+        "msg_open_reply": False,
+        "msg_own_main": True,
+        "msg_own_thread": True,
+    }
+
+
+def test_groups_and_multi_person_rooms_identify_the_user_by_account_id(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_line_messages_db(db_file)
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute("""
+            INSERT INTO _room VALUES ('r_room');
+            INSERT INTO _chat VALUES ('r_room', 1761297400000, 0);
+            INSERT INTO _message VALUES
+                ('msg_group_own', 'c_group_dup_1', 'u_self_fictional', 1761297300000, 'Own', 0, NULL),
+                ('msg_group_bob', 'c_group_dup_1', 'u_bob_fictional', 1761297310000, 'Bob', 0, NULL),
+                ('msg_room_own', 'r_room', 'u_self_fictional', 1761297320000, 'Own', 0, NULL),
+                ('msg_room_bob', 'r_room', 'u_bob_fictional', 1761297330000, 'Bob', 0, NULL);
+        """)
+    finally:
+        conn.close()
+    settings_file = write_settings(tmp_path, archive_path=tmp_path / "archive.db", line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+
+    assert _is_self_by_id(settings_file, "c_group_dup_1", capsys) == {"msg_group_own": True, "msg_group_bob": False}
+    assert _is_self_by_id(settings_file, "r_room", capsys) == {"msg_room_own": True, "msg_room_bob": False}
 
 
 def test_removed_message_stays_in_archive_and_reread_does_not_duplicate(tmp_path, monkeypatch, capsys):
