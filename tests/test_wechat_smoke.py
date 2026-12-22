@@ -3,8 +3,8 @@
 Run this first after a WeChat upgrade. When the keys are missing it skips explicitly and explains how to fix that, never passing silently.
 
 It also covers the two features that read WeChat's internal file layout: the backup snapshot and `download` (issue #21).
-Those checks report counts, reason codes and timings only: a failed `assert` or an unexpected exception would print
-names, ids or paths, so they fail through `pytest.fail(..., pytrace=False)`.
+Every test here reports counts, booleans, exit codes, reason codes and timings only: a failed `assert` or an unexpected
+exception would print names, ids, paths or message content, so failures go through `pytest.fail(..., pytrace=False)`.
 """
 
 import contextlib
@@ -82,6 +82,12 @@ def counts_only(check):
     return wrapper
 
 
+def check(ok, what):
+    """Fail with `what` alone. `what` must not carry anything read from the real data."""
+    if not ok:
+        pytest.fail(what, pytrace=False)
+
+
 def run(temp, *args):
     # The reader's decrypted files go to the temp folder of this test, so other runs on this computer do not show up there
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
@@ -90,60 +96,78 @@ def run(temp, *args):
         settings = settings_args(folder, archive_path=None, profile_dir=None, backup_dest=None)
         p = subprocess.run([sys.executable, "-m", "readers.wechat", *settings, *args],
                            capture_output=True, encoding="utf-8", env=env, check=False)
-    return p.returncode, json.loads(p.stdout)
+    try:
+        out = json.loads(p.stdout)
+    except ValueError:
+        out = None
+    check(isinstance(out, dict), f"{args[0]}: exit {p.returncode}, stdout is not a JSON object")
+    return p.returncode, out
 
 
 def leftover_count(temp):
     return len(glob.glob(os.path.join(glob.escape(str(temp)), TEMP_PREFIX + "*")))
 
 
-def assert_messages(messages):
-    assert messages
+def check_messages(command, messages):
+    check(messages, f"{command}: no messages")
+    missing, bad = set(), Counter()
     for m in messages:
-        assert MESSAGE_KEYS <= m.keys()
-        assert m["conversation_id"]
-        assert m["mentions_me"] in (True, False, None) and m["mentions_all"] in (True, False, None)
-        if m["quoted"] is not None:
-            assert m["quoted"].keys() == {"author", "time", "text", "is_self"}
-            assert all(isinstance(m["quoted"][k], str | None) for k in ("author", "time", "text"))
-            assert m["quoted"]["is_self"] in (True, False, None)
+        if not MESSAGE_KEYS <= m.keys():
+            missing |= MESSAGE_KEYS - m.keys()
+            continue
+        bad["empty conversation_id"] += not m["conversation_id"]
+        bad["mention flag"] += any(m[k] not in (True, False, None) for k in ("mentions_me", "mentions_all"))
+        quoted = m["quoted"]
+        if quoted is None:
+            continue
+        if quoted.keys() != {"author", "time", "text", "is_self"}:
+            bad["quoted keys"] += 1
+            continue
+        bad["quoted value type"] += not all(isinstance(quoted[k], str | None) for k in ("author", "time", "text"))
+        bad["quoted is_self"] += quoted["is_self"] not in (True, False, None)
+    check(not missing, f"{command}: keys missing from messages: {sorted(missing)}")
+    check(not +bad, f"{command}: of {len(messages)} messages, {dict(+bad)}")
     stamps = [m["timestamp"] for m in messages]
-    assert stamps == sorted(stamps)
+    check(stamps == sorted(stamps), f"{command}: messages are not ordered by timestamp")
 
 
+@counts_only
 def test_conversations_messages_search():
     with private_folder() as temp:
         code, out = run(temp, "conversations", "--limit", "10")
-        assert code == 0, out
+        check(code == 0, f"conversations: exit {code}")
         convs = out["conversations"]
-        assert convs and all(c["id"] for c in convs)
+        without_id = sum(not c["id"] for c in convs)
+        check(convs and not without_id, f"conversations: {len(convs)} listed, {without_id} without an id")
 
         code, out = run(temp, "messages", convs[0]["id"], "--limit", "20")
-        assert code == 0, out
-        assert out["conversation"]["id"] == convs[0]["id"]
-        assert out["failures"] == []
-        assert_messages(out["messages"])
+        check(code == 0, f"messages: exit {code}")
+        check(out["conversation"]["id"] == convs[0]["id"], "messages: another conversation was returned")
+        check(out["failures"] == [], f"messages: {len(out['failures'])} failures")
+        check_messages("messages", out["messages"])
 
         # U+7684, a very common Chinese character, so a search over real data is likely to hit
         code, out = run(temp, "search", "\u7684", "--limit", "5")
-        assert code == 0, out
-        assert out["failures"] == []
-        assert_messages(out["messages"])
+        check(code == 0, f"search: exit {code}")
+        check(out["failures"] == [], f"search: {len(out['failures'])} failures")
+        check_messages("search", out["messages"])
 
         code, out = run(temp, "recent", "--since", "2000-01-01", "--limit", "5")
-        assert code == 0, out
-        assert out["failures"] == [] and out["truncated"] is True
-        assert_messages(out["messages"])
-        assert len(out["messages"]) == 5
+        check(code == 0, f"recent: exit {code}")
+        check(out["failures"] == [], f"recent: {len(out['failures'])} failures")
+        check(out["truncated"] is True, "recent: not reported as truncated")
+        check_messages("recent", out["messages"])
+        check(len(out["messages"]) == 5, f"recent: {len(out['messages'])} messages for a limit of 5")
 
         leftovers = leftover_count(temp)
-        assert not leftovers, f"the decrypted cache should be deleted after every run: {leftovers} left"
+        check(not leftovers, f"the decrypted cache should be deleted after every run: {leftovers} left")
 
 
+@counts_only
 def test_unknown_conversation_is_an_error():
     with private_folder() as temp:
         code, out = run(temp, "messages", "nonexistent-conversation-zzz")
-        assert code == 1 and "error" in out
+        check(code == 1 and "error" in out, f"unknown conversation: exit {code}, error reported {'error' in out}")
 
 
 def _source_digest(db):
@@ -172,6 +196,7 @@ def _snapshot_matches_upstream(db, key, folder):
 
 def _compare_database(db, key, folder):
     """"identical", "different", an exception class name, or "never_held_still"."""
+    unreadable = None
     for _ in range(SNAPSHOT_ATTEMPTS):
         try:
             before = _source_digest(db)
@@ -181,10 +206,11 @@ def _compare_database(db, key, folder):
                 verdict = type(e).__name__
             if _source_digest(db) == before:
                 return verdict
-        except OSError:  # being replaced right now: count it as a change and retry
-            pass
+            unreadable = None
+        except OSError as e:  # may be being replaced right now: retry, and report it if it lasts
+            unreadable = type(e).__name__
         time.sleep(1)
-    return "never_held_still"
+    return unreadable or "never_held_still"
 
 
 @counts_only
