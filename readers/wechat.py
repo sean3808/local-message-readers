@@ -142,8 +142,11 @@ def _select_in(conn, table_name, columns, key_column, keys):
         yield from conn.execute(f"SELECT {columns} FROM [{table_name}] WHERE {key_column} IN ({marks})", batch)
 
 
-def _load_sources(page):
-    """Return ({(db_path, table_name, local_id): (source, source_ct)}, failures) for the messages of the page."""
+def _load_msgsource(page):
+    """Load WeChat's `source` metadata (a <msgsource> document) for the messages of the page.
+
+    Returns ({(db_path, table_name, local_id): (source, source_ct)}, failures).
+    """
     ids, contexts = {}, {}
     for row, tc, *_ in page:
         key = (tc["db_path"], tc["table_name"])
@@ -160,17 +163,11 @@ def _load_sources(page):
     return sources, _for_each_shard(contexts.values(), _query_shard)
 
 
-def _find_originals(store, quotes):
-    """Look up quoted messages by server id: first in the quoting message's database, where nearly all are, then in every other one.
+def _search_originals(wanted, conversations):
+    """Look the messages up by server id. wanted is {(db_path, conversation id): server ids}, conversations {id: table context}.
 
-    quotes is [(table context, server_id)]. Returns ({(conversation id, server_id): (sender_id, timestamp)}, failures);
-    a database that could not be searched is in failures, so its originals do not look as if they never existed.
+    Returns ({(conversation id, server_id): (sender_id, timestamp)}, failures).
     """
-    wanted, tried, conversations = {}, set(), {}
-    for tc, server_id in quotes:
-        wanted.setdefault((tc["db_path"], tc["username"]), set()).add(server_id)
-        tried.add((tc["db_path"], tc["username"], server_id))
-        conversations[tc["username"]] = tc
     found = {}
 
     def _query_shard(conn, contexts):
@@ -186,18 +183,32 @@ def _find_originals(store, quotes):
                     sender_id = ""  # the group itself is not an author
                 found[(tc["username"], server_id)] = (sender_id, ts)
 
-    failures = _for_each_shard([{**conversations[u], "db_path": db} for db, u in wanted], _query_shard)
+    return found, _for_each_shard([{**conversations[u], "db_path": db} for db, u in wanted], _query_shard)
 
-    missing = {(u, s) for _, u, s in tried} - found.keys()
+
+def _find_originals(store, quotes):
+    """Look up quoted messages by server id: first in the quoting message's database, where nearly all are, then in every other one.
+
+    quotes is [(table context, server_id)]. Returns ({(conversation id, server_id): (sender_id, timestamp)}, failures);
+    a database that could not be searched is in failures, so its originals do not look as if they never existed.
+    """
+    conversations = {tc["username"]: tc for tc, _ in quotes}
+    own_database = {}
+    for tc, server_id in quotes:
+        own_database.setdefault((tc["db_path"], tc["username"]), set()).add(server_id)
+    found, failures = _search_originals(own_database, conversations)
+
+    missing = {(tc["username"], server_id) for tc, server_id in quotes} - found.keys()
     if missing:
         shards, shard_failures = store.open_message_shards()
-        failures.extend(shard_failures)
-        wanted.clear()
+        other_databases = {}
         for _, db_path in shards:
             for username, server_id in missing:
-                if (db_path, username, server_id) not in tried:
-                    wanted.setdefault((db_path, username), set()).add(server_id)
-        failures.extend(_for_each_shard([{**conversations[u], "db_path": db} for db, u in wanted], _query_shard))
+                if server_id not in own_database.get((db_path, username), ()):
+                    other_databases.setdefault((db_path, username), set()).add(server_id)
+        found_elsewhere, search_failures = _search_originals(other_databases, conversations)
+        found.update(found_elsewhere)
+        failures += shard_failures + search_failures
     return found, failures
 
 
@@ -218,7 +229,7 @@ def _quoted(quote, original, ctx, names, self_id, store):
 
 def _add_relations(store, page, messages, names, self_id):
     """Set quoted, mentions_me and mentions_all on messages, which is parallel to page (None = not formatted). Returns failures."""
-    sources, failures = _load_sources(page)
+    sources, failures = _load_msgsource(page)
     quotes = {}
     for i, ((row, tc, *_), msg) in enumerate(zip(page, messages, strict=True)):
         if msg is None:

@@ -8,9 +8,10 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from archive_layout import drop_fact_columns
 from conftest import settings_args
 
-from readers.archive import Archive
+from readers.archive import _FACT_COLS, Archive, _known_fact, _known_fact_sql
 from readers.backup import make_consistent_copy
 from readers.teams.cli import main as teams_main
 
@@ -107,11 +108,7 @@ def test_merging_conversations_fills_unknown_facts_without_a_conflict(tmp_path: 
 def test_old_archive_is_refused_read_only_until_a_normal_command_upgrades_it(tmp_path: Path, capsys) -> None:
     path = tmp_path / "archive.db"
     Archive(path).ingest_messages("teams", [_message(True, True)], source="cache")
-    with closing(sqlite3.connect(path)) as conn, conn:
-        for table in ("messages", "cache_messages"):
-            for column in ("mentions_me", "mentions_all"):
-                conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
-        conn.execute("PRAGMA user_version = 2")
+    drop_fact_columns(path)
 
     def run(*args: str) -> tuple[int, dict]:
         code = teams_main([*settings_args(tmp_path, archive_path=path), *args])
@@ -143,3 +140,46 @@ def test_old_archive_is_refused_read_only_until_a_normal_command_upgrades_it(tmp
     assert _stored(Archive.open_read_only(path))["text"] == "Fictional text"
     # The backup copy is restored by opening it
     assert _stored(Archive(copy))["text"] == "Fictional text"
+
+
+QUOTE = json.dumps({"author": "Alice Example", "time": "2026-11-01T00:00:00+00:00", "text": "Fictional words"})
+SAME_QUOTE = json.dumps({"author": "Alice Example", "time": "2026-11-01T00:00:00+00:00", "text": "Fictional  words"})
+OTHER_AUTHOR = json.dumps({"author": "Bob Example", "time": "2026-11-01T00:00:00+00:00", "text": "Fictional words"})
+OTHER_TIME = json.dumps({"author": "Alice Example", "time": "2026-11-02T00:00:00+00:00", "text": "Fictional words"})
+
+
+@pytest.mark.parametrize(
+    ("column", "row", "other", "expected"),
+    [
+        *(
+            case
+            for column in ("mentions_me", "mentions_all")
+            for case in (
+                (column, (None, None), (1, None), 1),
+                (column, (None, QUOTE), (0, OTHER_AUTHOR), 0),
+                (column, (0, None), (1, None), 0),
+                (column, (1, None), (None, None), 1),
+                (column, (None, None), (None, None), None),
+            )
+        ),
+        ("quoted_is_self", (None, QUOTE), (1, QUOTE), 1),
+        ("quoted_is_self", (None, QUOTE), (0, SAME_QUOTE), 0),
+        ("quoted_is_self", (None, QUOTE), (1, OTHER_AUTHOR), None),
+        ("quoted_is_self", (None, QUOTE), (1, OTHER_TIME), None),
+        ("quoted_is_self", (None, None), (1, QUOTE), None),
+        ("quoted_is_self", (None, QUOTE), (None, None), None),
+        ("quoted_is_self", (0, QUOTE), (1, QUOTE), 0),
+        ("quoted_is_self", (1, QUOTE), (0, OTHER_AUTHOR), 1),
+    ],
+)
+def test_the_merge_rule_for_facts_is_the_same_in_sql_and_in_python(column, row, other, expected) -> None:
+    """Ingest applies it in SQL, merging two conversations in Python."""
+    assert column in _FACT_COLS
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        for table, values in (("a", row), ("b", other)):
+            conn.execute(f"CREATE TABLE {table} ({column} INTEGER, quoted TEXT)")
+            conn.execute(f"INSERT INTO {table} VALUES (?, ?)", values)
+        in_sql = conn.execute(f"SELECT {_known_fact_sql(column, 'a', 'b')} FROM a, b").fetchone()[0]
+        a, b = (conn.execute(f"SELECT * FROM {table}").fetchone() for table in ("a", "b"))
+        assert (in_sql, _known_fact(column, a, b)) == (expected, expected)

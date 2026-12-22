@@ -4,69 +4,27 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import write_settings
-from test_line_messages import TEST_PASSPHRASE, _create_line_messages_db, _open_encrypted_rw
+from line_fakes import LineSource
+from test_line_messages import TEST_PASSPHRASE
 
 import key_extractor
-from readers.line.cli import main as line_main
 
 UNAVAILABLE = {"author": None, "time": None, "text": None, "is_self": None}
 REPLY, FORWARD = 3, 0
 
 
-class LineSource:
-    """A changeable fictional LINE database, read through the line-reader command."""
-
-    def __init__(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]):
-        self.db_file = tmp_path / "line_fictional.edb"
-        _create_line_messages_db(self.db_file)
-        self.settings = write_settings(tmp_path, archive_path=tmp_path / "archive.db", line_db_path=self.db_file)
-        self.capsys = capsys
-
-    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> list[Any]:
-        conn = _open_encrypted_rw(self.db_file)
-        try:
-            return list(conn.execute(sql, params))
-        finally:
-            conn.close()
-
-    def add(
-        self,
-        message_id: str,
-        chat: str,
-        sender: str,
-        text: str | None,
-        *,
-        related: str | None = None,
-        relation: int | None = None,
-        content_type: int = 0,
-        metadata: str | None = None,
-        created: int = 1761297400000,
-    ) -> None:
-        self.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (message_id, chat, sender, created, text, content_type, metadata, related, relation),
-        )
-
-    def run(self, *args: str) -> dict[str, Any]:
-        code = line_main(["--settings", str(self.settings), "--refresh", *args])
-        payload = json.loads(self.capsys.readouterr().out)
-        assert code == 0, payload
-        return payload
-
-    def message(self, message_id: str, conversation: str) -> dict[str, Any]:
-        payload = self.run("messages", conversation)
-        assert payload["refresh"]["status"] == "ok"
-        assert payload["failures"] == []
-        return _by_id(payload)[message_id]
-
-
 def _by_id(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {m["id"]: m for m in payload["messages"]}
+
+
+def _message(line: LineSource, message_id: str, conversation: str) -> dict[str, Any]:
+    payload = line.run("messages", conversation)
+    assert payload["refresh"]["status"] == "ok"
+    assert payload["failures"] == []
+    return _by_id(payload)[message_id]
 
 
 @pytest.fixture
@@ -123,7 +81,7 @@ def test_an_available_original_without_text_is_not_reported_as_unavailable(line)
     line.add("empty", "u_bob_fictional", "u_bob_fictional", "", created=1761297300000)
     line.add("reply", "u_bob_fictional", "u_bob_fictional", "Answer", related="empty", relation=REPLY)
 
-    quoted = line.message("reply", "u_bob_fictional")["quoted"]
+    quoted = _message(line, "reply", "u_bob_fictional")["quoted"]
     assert quoted["text"] == ""
     assert quoted["author"] == "Bob Custom"
 
@@ -145,7 +103,7 @@ def test_quoted_is_self_is_null_when_the_member_id_is_unknown(line):
     line.execute("UPDATE _square SET _myMemberId = NULL")
     line.add("reply", "s_open_main", "m_sq_1", "Answer", related="msg_open_root", relation=REPLY)
 
-    quoted = line.message("reply", "s_open_main")["quoted"]
+    quoted = _message(line, "reply", "s_open_main")["quoted"]
     assert quoted["text"] == "Root post"
     assert quoted["is_self"] is None
 
@@ -153,13 +111,13 @@ def test_quoted_is_self_is_null_when_the_member_id_is_unknown(line):
 def test_original_in_neither_snapshot_nor_archive_is_still_a_quote(line):
     line.add("reply", "u_bob_fictional", "u_bob_fictional", "Answer", related="never_seen", relation=REPLY)
 
-    assert line.message("reply", "u_bob_fictional")["quoted"] == UNAVAILABLE
+    assert _message(line, "reply", "u_bob_fictional")["quoted"] == UNAVAILABLE
 
 
 def test_known_quote_survives_when_line_drops_the_original(line):
     line.add("reply", "s_open_main", "m_sq_1", "Answer", related="own", relation=REPLY)
     line.add("own", "s_open_main", "m_sq_self", "Own words", created=1761297300000)
-    before = line.message("reply", "s_open_main")["quoted"]
+    before = _message(line, "reply", "s_open_main")["quoted"]
     assert before["text"] == "Own words"
     assert before["is_self"] is True
 
@@ -167,16 +125,16 @@ def test_known_quote_survives_when_line_drops_the_original(line):
     # A reply that arrives after the original was dropped finds it in the Archive
     line.add("late", "s_open_main", "m_sq_1", "Late answer", related="own", relation=REPLY)
     assert line.execute("SELECT count(*) AS n FROM _message WHERE _id = 'own'")[0][0] == 0
-    assert line.message("reply", "s_open_main")["quoted"] == before
-    assert line.message("late", "s_open_main")["quoted"] == before
+    assert _message(line, "reply", "s_open_main")["quoted"] == before
+    assert _message(line, "late", "s_open_main")["quoted"] == before
 
 
 def test_archived_messages_gain_quoted_on_the_next_refresh(line):
     line.add("reply", "u_bob_fictional", "u_bob_fictional", "Answer", related="msg_bob_1", relation=None)
-    assert line.message("reply", "u_bob_fictional")["quoted"] is None
+    assert _message(line, "reply", "u_bob_fictional")["quoted"] is None
 
     line.execute("UPDATE _message SET _messageRelationType = 3 WHERE _id = 'reply'")
-    assert line.message("reply", "u_bob_fictional")["quoted"]["text"] == "From self"
+    assert _message(line, "reply", "u_bob_fictional")["quoted"]["text"] == "From self"
 
 
 def test_an_original_that_cannot_be_read_is_reported_not_silently_unavailable(line):
@@ -191,7 +149,7 @@ def test_an_original_that_cannot_be_read_is_reported_not_silently_unavailable(li
 
 def test_an_original_that_can_no_longer_be_read_comes_from_the_archive(line):
     line.add("reply", "u_bob_fictional", "u_self_fictional", "Thanks", related="msg_bob_4", relation=REPLY)
-    before = line.message("reply", "u_bob_fictional")["quoted"]
+    before = _message(line, "reply", "u_bob_fictional")["quoted"]
     assert before["text"] == "[file: spec.pdf]"
 
     line.execute("UPDATE _message SET _contentMetadata = '{broken' WHERE _id = 'msg_bob_4'")

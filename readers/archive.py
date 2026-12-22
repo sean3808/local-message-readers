@@ -31,11 +31,18 @@ _CONFLICT_BOOL_COLS = ("deleted", "edited")
 _FACT_COLS = ("mentions_me", "mentions_all", "quoted_is_self")
 # What identifies the quoted message inside `quoted`; its text may be normalized differently later.
 _QUOTE_KEYS = ("author", "time")
+# The columns _row_to_message reads from both message tables; `messages` also has `sources`.
 _MSG_BASE_COLS = (
-    "id, conversation_id, time, timestamp, sender_id, sender, "
-    "is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, "
-    "mentions_me, mentions_all, quoted_is_self"
+    "id", "conversation_id", "time", "timestamp", "sender_id", "sender",
+    "is_self", "type", "text", "version", "deleted", "edited", "files", "attachments", "quoted", "thread_id",
+    *_FACT_COLS,
 )
+
+
+def _message_select(alias: str = "", *, sources: bool = True) -> str:
+    """The column list of a SELECT whose rows go to _row_to_message, optionally qualified with a table alias."""
+    columns = (*_MSG_BASE_COLS, "sources") if sources else _MSG_BASE_COLS
+    return ", ".join(f"{alias}.{c}" if alias else c for c in columns)
 
 
 class _StagedMessage(NamedTuple):
@@ -1102,22 +1109,23 @@ class Archive:
                 sv, dv = float(s["version"] or 0), float(d["version"] or 0)
                 same_source = _is_same_single_source(d["sources"], _load_sources(s["sources"]))
                 if sv > dv or (sv == dv and same_source):
-                    sets = ", ".join(f"{c} = ?" for c in content_cols)
+                    sets = [f"{c} = ?" for c in content_cols]
                     content = [s[c] for c in content_cols]
                     if s["files"] == d["files"]:
                         content[content_cols.index("attachments")] = _merge_attachments(d["attachments"], s["attachments"])
                     kept, other = s, d
                 else:
-                    sets = "attachments = ?"
+                    sets = ["attachments = ?"]
                     same_files = s["files"] == d["files"]
                     # The retained target is the base; only fill its missing links from source.
                     content = [_merge_attachments(s["attachments"], d["attachments"]) if same_files else d["attachments"]]
                     if sv == dv and _messages_differ(s, d):
                         _record_version_conflict(target_id, s["id"], sv, failures, stats)
                     kept, other = d, s
+                sets += [f"{c} = ?" for c in _FACT_COLS]
                 facts = [_known_fact(c, kept, other) if sv == dv else kept[c] for c in _FACT_COLS]
                 conn.execute(
-                    f"UPDATE messages SET {sets}, mentions_me = ?, mentions_all = ?, quoted_is_self = ?, sources = ?, first_seen = ?, last_seen = ? "
+                    f"UPDATE messages SET {', '.join(sets)}, sources = ?, first_seen = ?, last_seen = ? "
                     "WHERE channel = ? AND conversation_id = ? AND id = ?",
                     [
                         *content,
@@ -1652,11 +1660,7 @@ class Archive:
         table = "cache_messages" if source == "cache" else "messages"
         has_sources = table == "messages"
 
-        select_cols = _MSG_BASE_COLS
-        if has_sources:
-            select_cols += ", sources"
-
-        query = f"SELECT {select_cols} FROM {table} WHERE channel = ? AND conversation_id = ?"
+        query = f"SELECT {_message_select(sources=has_sources)} FROM {table} WHERE channel = ? AND conversation_id = ?"
         params: list[Any] = [channel, conversation_id]
 
         start_ts, end_ts = _parse_time_range(start, end)
@@ -1694,7 +1698,7 @@ class Archive:
         """Query message ids of the given channel, keeping each conversation's candidates."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, mentions_me, mentions_all, quoted_is_self, sources FROM messages WHERE channel = ? AND id = ?",
+                f"SELECT {_message_select()} FROM messages WHERE channel = ? AND id = ?",
                 (channel, message_id),
             )
             return [_row_to_message(row) for row in rows]
@@ -1707,10 +1711,8 @@ class Archive:
     ) -> dict[str, Any] | None:
         """Get the raw data of the message as last presented by the cache (for reconciliation)."""
         with closing(self._connect()) as conn:
-            r = conn.execute("""
-                SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self,
-                       type, text, version, deleted, edited, files, attachments, quoted, thread_id,
-                       mentions_me, mentions_all, quoted_is_self
+            r = conn.execute(f"""
+                SELECT {_message_select(sources=False)}
                 FROM cache_messages
                 WHERE channel = ? AND conversation_id = ? AND id = ?
             """, (channel, conversation_id, message_id)).fetchone()
@@ -1757,9 +1759,7 @@ class Archive:
             params.extend([pattern, pattern, pattern, pattern])
 
         query = f"""
-            SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
-                   m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id,
-                   m.mentions_me, m.mentions_all, m.quoted_is_self, m.sources,
+            SELECT {_message_select("m")},
                    c.name AS conversation_name, c.is_group AS conversation_is_group
             FROM messages m
             LEFT JOIN conversations c
@@ -1917,9 +1917,7 @@ class Archive:
                 excluded_count = 0
 
             select = f"""
-                SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
-                       m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id,
-                   m.mentions_me, m.mentions_all, m.quoted_is_self, m.sources
+                SELECT {_message_select("m")}
                 FROM messages m{official_join}
                 WHERE {scope}
             """

@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from archive_layout import drop_fact_columns
 from conftest import write_settings
 
 from tests.test_partial_refresh import TeamsSource
@@ -236,18 +237,6 @@ def test_export_knows_quotes_but_not_mentions(teams):
     assert [m["quoted"] and m["quoted"]["is_self"] for m in out["messages"]] == [True, False, None, None]
 
 
-def _forget_facts(teams: Teams) -> None:
-    """Turn the Archive into the layout before #63."""
-    teams.sql(
-        *(
-            f"ALTER TABLE {table} DROP COLUMN {column}"
-            for table in ("messages", "cache_messages")
-            for column in ("mentions_me", "mentions_all", "quoted_is_self")
-        ),
-        "PRAGMA user_version = 2",
-    )
-
-
 @pytest.mark.parametrize("raised", [False, True], ids=["own version", "version raised by the v1 migration"])
 def test_message_from_export_and_cache_gains_the_facts_while_still_cached(teams, raised):
     cached = [
@@ -258,7 +247,7 @@ def test_message_from_export_and_cache_gains_the_facts_while_still_cached(teams,
     ]
     teams.add(*cached)
     teams.refresh()
-    _forget_facts(teams)
+    drop_fact_columns(teams.archive_path)
     if raised:
         teams.sql(
             "UPDATE messages SET version = 1794300000000",
