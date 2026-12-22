@@ -156,8 +156,8 @@ class LineSource(Source):
         self.settings = write_settings(tmp_path, archive_path=self.archive_path, line_db_path=self.db)
         monkeypatch.setattr(key_extractor, "extract_key", lambda *_a, **_kw: TEST_KEY)
         self.sql(
-            "INSERT INTO _message VALUES ('g1', 'u_work', 'u_work', 1761297245000, 'good invoice', 0, NULL)",
-            "INSERT INTO _message VALUES ('h1', 'u_personal', 'u_personal', 1761297246000, 'hurt invoice', 0, NULL)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('g1', 'u_work', 'u_work', 1761297245000, 'good invoice', 0, NULL)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('h1', 'u_personal', 'u_personal', 1761297246000, 'hurt invoice', 0, NULL)",
         )
 
     def sql(self, *statements: str) -> None:
@@ -172,8 +172,8 @@ class LineSource(Source):
 
     def damage(self) -> None:
         self.sql(
-            "INSERT INTO _message VALUES ('g2', 'u_work', 'u_work', 1761297250000, 'new good invoice', 0, NULL)",
-            "INSERT INTO _message VALUES ('h_bad', 'u_personal', 'u_personal', NULL, 'no time', 0, NULL)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('g2', 'u_work', 'u_work', 1761297250000, 'new good invoice', 0, NULL)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('h_bad', 'u_personal', 'u_personal', NULL, 'no time', 0, NULL)",
         )
 
     def repair(self) -> None:

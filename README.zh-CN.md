@@ -23,6 +23,9 @@ Teams 的缓存只保留最近一段时间的消息，而 LINE 桌面版也不�
 - **Teams 只支持个人版账号。** 公司或学校的工作账号消息读不到。
 - **只能读到这台电脑上已有的数据。** 桌面版软件关着或退出登录期间，那段时间的消息不会自动补回；请先在手机和桌面版之间同步聊天记录。reader 无法判断数据是否完整，重要时请拿最新一条消息和手机对照。
 - **不支持：** 部分微信通话状态、微信 4.x 加密的 `.dat` 图片（`wechat-reader download` 会报告 `encrypted_unsupported`，不会尝试解密），以及 LINE 媒体／文件下载。
+- **非官方项目。** 本项目与微信、LINE、Microsoft 没有任何隶属关系，也未获其认可。
+- **平台条款。** LINE 和微信的密钥是从运行中应用程序的内存读出的，这可能违反平台的使用条款。
+- **他人的消息。** agent 读到的内容（包括别人写的消息）会进入 AI 模型的 context。请考虑对方是否同意。
 
 ## 安装（给非开发者）
 
@@ -75,6 +78,8 @@ uv run wechat-reader download <message-id> --conversation <会话> --to <目标�
 
 reader 不会记住已经给你看过什么；`recent` 的 `--since` 时间由调用方自己记录。最稳妥的做法是把上次读到最后一条消息的 `time` 原样传回去：它带着时差，电脑换了时区也仍然指向同一个时刻。没写时差的时间会当作这台电脑的本地时间。公众号（订阅号、服务号）不会出现在 `conversations`、`search` 和 `recent` 的结果里。若想在 `recent` 跳过噪杂会话（例如游戏群），可在 `settings.toml` 的 `wechat_exclude_conversations` 填入会话 ID；排除会在 `--limit` 之前执行，并以 `excluded_messages` 报告整个时间范围内被排除的消息数（`conversations`、`messages` 和 `search` 仍会返回这些会话）。
 
+每条微信消息也会标明它引用了什么、提到了谁：`quoted`（`{author, time, text, is_self}`，没有引用时为 `null`）、`mentions_me` 和 `mentions_all`。这些字段里的 `null` 表示无法判断，不是“否”。
+
 ### 3. Teams：第一次同步
 
 不需要密钥、不需要登录，Teams 也不用开着。第一次查询会把 Teams 缓存里的内容复制进本地归档（默认 `%LOCALAPPDATA%\local-message-readers\archive.db`）：
@@ -90,6 +95,8 @@ uv run teams-reader conversations
 
 按显示名称查询会话时，如果有多个一对一会话同名且 `last_time` 各自不同，`teams-reader` 会自动选取最新的一条，并把其余候选列在 `alternatives`（`[{id, last_time}]`）；如果其中包含群组或有两个 `last_time` 相同，仍会返回错误并列出各个 `id` 供指定。
 
+每条 Teams 消息都有 `mentions_me`（有人点名提及你）和 `mentions_all`（有人提及所有人），`quoted.is_self` 则表示被引用的话是不是你说的：值为 `true`、`false`，无法判断时为 `null`。官方导出文件不含提及数据，所以只来自导出文件的旧消息，两个提及字段都是 `null`，这不代表没有人提及你。
+
 ### 4. LINE：第一次同步
 
 请在 LINE 桌面版开着、已登录的情况下，运行一次：
@@ -103,7 +110,11 @@ uv run line-reader conversations
 
 一对一会话、群组、多人聊天室、OpenChat 社群聊天室与子聊天室都会列为会话；OpenChat 讨论串不会列在会话列表中，其回复会附挂在所属社群聊天室下并带 `thread_id`。官方账号会照常写入归档，默认从 `conversations`、`search` 和 `recent` 排除，除非将 ID 列入 `line_include_official_conversations`（不列入白名单仍可用 `messages <官方账号>` 读取）。在 `conversations`、`search` 或 `recent` 加上 `--folder <名称>` 可只输出该 LINE 桌面版自定义聊天室分类内的会话（文件夹内的官方账号也会一并显示）。若想在 `recent` 跳过噪杂会话，可在 `line_exclude_conversations` 填入会话 ID（在 `--limit` 之前排除并报告 `excluded_messages`）。更新节流沿用 Teams 的设置。部分更新的报告方式与 Teams 相同（`refresh.stale_conversations`）。
 
+引用其他消息的 LINE 消息会带 `quoted`，内含原消息的 `author`、`time`、`text` 与 `is_self`（被引用的话是不是你说的）；原消息已找不到时，四个字段都是 `null`。`search` 的 `hit_in_quote` 为 true，表示至少有一个命中的关键词出现在引用内容、而不在消息本身的正文，与 Teams 相同。
+
 LINE 的 `recent` 会从严格晚于 `--since` 的最早消息开始，并保留分页边界上同一时间的所有消息。要继续读取，原样传回最后一条 `time`。更新不完整或失败时，保留原来的游标，直到下一次成功更新。更新失败后可用 `--no-refresh` 查询已归档的记录。`recent` 按发送时间查询，如果事后补进的消息时间在游标当时或更早，需要从更早的时间重查。同名会话请从错误的 `alternatives` 列表中选择 ID。
+
+每条 LINE 消息都有 `mentions_me`（有人点名提及你）和 `mentions_all`（有人提及所有人）：值为 `true`、`false`，无法判断时为 `null`。在 OpenChat 中会以你在该社群的成员 ID 判断。
 
 ### 5. Teams：下载附件（第一次登录）
 

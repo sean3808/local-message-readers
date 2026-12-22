@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(
     reason=f"Set wechat = true under [smoke] in settings.toml and confirm {KEYS} exists: with WeChat open, first run `uv run wechat-cli init --db-dir <xwechat_files\\<wxid>\\db_storage>`",
 )
 
-MESSAGE_KEYS = {"id", "conversation_id", "time", "timestamp", "sender_id", "sender", "is_self", "type", "text"}
+MESSAGE_KEYS = {"id", "conversation_id", "time", "timestamp", "sender_id", "sender", "is_self", "type", "text",
+                "quoted", "mentions_me", "mentions_all"}
 
 
 def run(*args):
@@ -40,6 +41,11 @@ def assert_messages(messages):
     for m in messages:
         assert MESSAGE_KEYS <= m.keys()
         assert m["conversation_id"]
+        assert m["mentions_me"] in (True, False, None) and m["mentions_all"] in (True, False, None)
+        if m["quoted"] is not None:
+            assert m["quoted"].keys() == {"author", "time", "text", "is_self"}
+            assert all(isinstance(m["quoted"][k], str | None) for k in ("author", "time", "text"))
+            assert m["quoted"]["is_self"] in (True, False, None)
     stamps = [m["timestamp"] for m in messages]
     assert stamps == sorted(stamps)
 

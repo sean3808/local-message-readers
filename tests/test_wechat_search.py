@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import zstandard
-from wechat_fakes import FakeWeChatStore
+from wechat_fakes import FakeWeChatStore, create_msg_table, insert_message
 
 from readers import wechat
 
@@ -20,51 +20,28 @@ def _make_wechat_db(db_path: Path) -> None:
     conn.execute("INSERT INTO Name2Id (rowid, user_name) VALUES (1, 'wxid_alice'), (2, 'wxid_bob')")
 
     # Group table
-    conn.execute("""
-        CREATE TABLE Msg_11111111111111111111111111111111 (
-            local_id INTEGER PRIMARY KEY,
-            local_type INTEGER,
-            create_time INTEGER,
-            real_sender_id INTEGER,
-            message_content BLOB,
-            WCDB_CT_message_content INTEGER
-        )
-    """)
+    create_msg_table(conn, "Msg_11111111111111111111111111111111")
     # 1:1 DM table
-    conn.execute("""
-        CREATE TABLE Msg_22222222222222222222222222222222 (
-            local_id INTEGER PRIMARY KEY,
-            local_type INTEGER,
-            create_time INTEGER,
-            real_sender_id INTEGER,
-            message_content BLOB,
-            WCDB_CT_message_content INTEGER
-        )
-    """)
+    create_msg_table(conn, "Msg_22222222222222222222222222222222")
 
     # Group messages (prefixed with sender id + ":\n")
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (1, 1, 1794285100, 1, "wxid_alice:\nNeed bill of lading", 0),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 1, 1, 1794285100, 1, "wxid_alice:\nNeed bill of lading", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (2, 1, 1794285300, 2, cctx.compress(b"wxid_bob:\nBill of lading and telex release"), 4),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 2, 1, 1794285300, 2, cctx.compress(b"wxid_bob:\nBill of lading and telex release"), 4,
     )
     # Message whose sender id contains "telex" in prefix, NOT in body: must NOT match "telex"
-    conn.execute(
-        "INSERT INTO Msg_11111111111111111111111111111111 VALUES (?, ?, ?, ?, ?, ?)",
-        (3, 1, 1794285350, 2, "wxid_telex:\nUnrelated message", 0),
+    insert_message(
+        conn, "Msg_11111111111111111111111111111111", 3, 1, 1794285350, 2, "wxid_telex:\nUnrelated message", 0,
     )
 
     # DM messages
-    conn.execute(
-        "INSERT INTO Msg_22222222222222222222222222222222 VALUES (?, ?, ?, ?, ?, ?)",
-        (10, 1, 1794285200, 1, "Telex release approved", 0),
+    insert_message(
+        conn, "Msg_22222222222222222222222222222222", 10, 1, 1794285200, 1, "Telex release approved", 0,
     )
-    conn.execute(
-        "INSERT INTO Msg_22222222222222222222222222222222 VALUES (?, ?, ?, ?, ?, ?)",
-        (11, 1, 1794285400, 1, cctx.compress(b"Updated telex release pdf"), 4),
+    insert_message(
+        conn, "Msg_22222222222222222222222222222222", 11, 1, 1794285400, 1, cctx.compress(b"Updated telex release pdf"), 4,
     )
     conn.commit()
     conn.close()
@@ -203,11 +180,8 @@ def test_wechat_search_keeps_same_local_id_from_different_databases(tmp_path: Pa
         conn = sqlite3.connect(db_path)
         conn.execute("CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)")
         conn.execute("INSERT INTO Name2Id (rowid, user_name) VALUES (1, 'wxid_alice')")
-        conn.execute(
-            f"CREATE TABLE {table} (local_id INTEGER PRIMARY KEY, local_type INTEGER, create_time INTEGER, "
-            "real_sender_id INTEGER, message_content BLOB, WCDB_CT_message_content INTEGER)"
-        )
-        conn.execute(f"INSERT INTO {table} VALUES (1, 1, ?, 1, ?, 0)", (ts, body))
+        create_msg_table(conn, table)
+        insert_message(conn, table, 1, 1, ts, 1, body, 0)
         conn.commit()
         conn.close()
         contexts.append(

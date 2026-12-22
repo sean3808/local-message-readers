@@ -46,6 +46,8 @@ REQUIRED_MESSAGE_KEYS = {
     "sender_id",
     "sender",
     "is_self",
+    "mentions_me",
+    "mentions_all",
     "type",
     "text",
     "edited",
@@ -351,7 +353,11 @@ def test_messages_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> No
         assert isinstance(m["edited"], bool)
         assert isinstance(m["deleted"], bool)
         assert isinstance(m["files"], list)
-        assert m["quoted"] is None or isinstance(m["quoted"], dict)
+        assert m["mentions_me"] is None or isinstance(m["mentions_me"], bool)
+        assert m["mentions_all"] is None or isinstance(m["mentions_all"], bool)
+        if m["quoted"] is not None:
+            assert {k: type(m["quoted"][k]) for k in ("author", "time", "text")} == dict.fromkeys(("author", "time", "text"), str)
+            assert m["quoted"]["is_self"] is None or isinstance(m["quoted"]["is_self"], bool)
         assert isinstance(m["sources"], list) and "cache" in m["sources"]
 
     # Ordering: oldest to newest
