@@ -416,7 +416,8 @@ def _find_message(store, ctx, message_id, target_ts):
                     continue
                 rows = conn.execute(
                     f"""
-                    SELECT local_id, local_type, create_time, real_sender_id, message_content, WCDB_CT_message_content
+                    SELECT local_id, local_type, create_time, real_sender_id, message_content, WCDB_CT_message_content,
+                        packed_info_data
                     FROM [{table_name}] WHERE local_id = ?
                     """,
                     (message_id,),
@@ -473,7 +474,7 @@ def download_media(store: WeChatStore, message_id, conversation, dest_dir, time_
     if err_result is not None:
         return err_result
 
-    _, local_type, create_ts, _, raw_content, ct = row
+    _, local_type, create_ts, _, raw_content, ct, packed_info = row
     content = decompress_content(raw_content, ct)
 
     hardlink_db_path = store.hardlink_db_path()
@@ -484,6 +485,10 @@ def download_media(store: WeChatStore, message_id, conversation, dest_dir, time_
         content,
         dest_dir,
         is_group=ctx["is_group"],
+        conversation_id=ctx["username"],
+        create_ts=create_ts,
+        packed_info=packed_info,
+        decoder_command=get_setting("wechat_image_decoder"),
     )
     return {
         "conversation": _conversation(ctx),

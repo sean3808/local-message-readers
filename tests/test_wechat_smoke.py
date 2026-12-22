@@ -43,10 +43,13 @@ MESSAGE_KEYS = {"id", "conversation_id", "time", "timestamp", "sender_id", "send
 # How many times a database that changes while being compared is tried again
 SNAPSHOT_ATTEMPTS = 5
 # The download check samples the newest candidates among this many messages, stopping at the first success of each kind.
-# Only about one image in ten has a row in hardlink.db, hence the larger image sample.
+# An image counts as found when any size of it is on this computer, also encrypted; the image sample stays larger
+# because an image may never have been downloaded here.
 RECENT_LIMIT = 5000
 SAMPLE_SIZE = {"file": 20, "image": 60}
+# No decoder is configured here, so decoder_failed is not expected
 FOUND_STATUSES = {"file": {"resolved"}, "image": {"resolved", "encrypted_unsupported"}}
+FOUND_KINDS = {"file": {"file"}, "image": {"image", "thumbnail"}}
 
 
 @contextlib.contextmanager
@@ -255,7 +258,7 @@ def _try_download(temp, message, kind):
         written = sorted(path.name for path in dest.iterdir())
         # Bytes are written for resolved items only, and the exit code says whether there is one
         violates = written != sorted(item["name"] for item in resolved) or (code == 0) != bool(resolved)
-        found = any(item["kind"] == kind and item["status"] in FOUND_STATUSES[kind] for item in items)
+        found = any(item["kind"] in FOUND_KINDS[kind] and item["status"] in FOUND_STATUSES[kind] for item in items)
         return found, violates, [f"{item['status']}/{item['reason']}" for item in items]
     finally:
         shutil.rmtree(dest, ignore_errors=True)

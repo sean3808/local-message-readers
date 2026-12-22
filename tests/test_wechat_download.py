@@ -292,6 +292,7 @@ def test_download_plaintext_image_dat_detected_suffix(
         "name": f"photo_123{expected_ext}",
         "path": str(dest / f"photo_123{expected_ext}"),
         "size": len(magic),
+        "image_size": "medium",
     }]
     assert (dest / f"photo_123{expected_ext}").read_bytes() == magic
 
@@ -340,6 +341,7 @@ def test_download_encrypted_or_unrecognized_image(
         "kind": "image",
         "status": "encrypted_unsupported",
         "reason": wechat_media.REASON_ENCRYPTED_IMAGE,
+        "image_size": "medium",
     }]
     assert list(dest.iterdir()) == []
 
@@ -601,6 +603,7 @@ def test_download_image_mixed_plaintext_and_v2_is_ambiguous_and_identical_pairs(
         "kind": "image",
         "status": "encrypted_unsupported",
         "reason": wechat_media.REASON_ENCRYPTED_IMAGE,
+        "image_size": "medium",
     }]
     assert list(dest.iterdir()) == []
 

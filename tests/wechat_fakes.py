@@ -22,7 +22,8 @@ def create_msg_table(conn: sqlite3.Connection, table: str) -> None:
             source TEXT,
             message_content BLOB,
             WCDB_CT_message_content INTEGER,
-            WCDB_CT_source INTEGER
+            WCDB_CT_source INTEGER,
+            packed_info_data BLOB
         )
     """)
     conn.execute(f"CREATE INDEX {table}_SERVERID ON {table} (server_id)")
@@ -41,13 +42,14 @@ def insert_message(
     server_id: int | None = None,
     source: str | bytes = "",
     source_ct: int = 0,
+    packed_info: bytes | None = None,
 ) -> None:
     """Insert one message; without a server_id it gets one no quote refers to."""
     conn.execute(
         f"INSERT INTO {table} (local_id, server_id, local_type, real_sender_id, create_time, source, "
-        "message_content, WCDB_CT_message_content, WCDB_CT_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "message_content, WCDB_CT_message_content, WCDB_CT_source, packed_info_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (local_id, 1000 + local_id if server_id is None else server_id, local_type, real_sender_id, ts,
-         source, content, ct, source_ct),
+         source, content, ct, source_ct, packed_info),
     )
 
 
