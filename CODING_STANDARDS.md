@@ -12,7 +12,7 @@ Source: `readers/teams/snapshot.py` > `_load_latest_store_records` (`failures`, 
 
 **A2. Status that a later run trusts (the refresh throttle token) is written pessimistically: drop it before the work starts and set it only after the work finished cleanly (success and no `failures`). A path that skips the work (throttle, `--no-refresh`) never sets it, and a caller that needs fresh data passes `--refresh`.**
 Otherwise an exception mid-refresh, or a throttled skip, leaves a token that makes the next run skip a refresh it needs.
-Source: 6b39eb0 and c049878 (fixes for review-found defects), 2839c09 (`readers/teams/cli.py` > `clear_clean_refresh` / `set_clean_refresh` around `ingest_cache`), 1de97e0 (`recent` always passes `--refresh`)
+Source: 6b39eb0 and c049878 (fixes for review-found defects), 2839c09 (now `readers/refresh.py` > `_execute_refresh`: `clear_clean_refresh` before the ingest, `set_clean_refresh` after a clean one), 1de97e0 (`recent` always passes `--refresh`)
 
 ## B. Output contract
 

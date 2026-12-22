@@ -1,7 +1,7 @@
 # Security Policy
 
-The readers decrypt local chat data and, for Teams attachments, hold a Microsoft Graph
-credential. Security reports are taken seriously.
+The readers decrypt local chat data, keep the WeChat and LINE database keys on disk and, for Teams
+attachments, hold a Microsoft Graph credential. Security reports are taken seriously.
 
 ## Reporting a vulnerability
 
@@ -12,7 +12,7 @@ Do not open a public issue, and do not include real chat content, account IDs or
 ## Scope
 
 In scope: decrypted plaintext left on disk, credentials stored or logged insecurely, any path
-that sends data off the machine or writes back to WeChat or Teams, and the commit blocklist
+that sends data off the machine or writes back to WeChat, Teams or LINE, and the commit blocklist
 letting private strings through.
 
 Only the latest commit on `main` is supported.
