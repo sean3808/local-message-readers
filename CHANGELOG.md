@@ -16,6 +16,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 - **A Teams refresh is faster.** It opened its copy of the Teams cache twice, once for conversations and once for messages, and each open read the whole database. It now opens the copy once for both (#11).
 
+### Internal
+
+- **The WeChat post-upgrade smoke test also covers backup snapshots and `download`.** With `wechat = true` under `[smoke]`, `tests/test_wechat_smoke.py` compares the decrypted backup snapshot of every database byte for byte with the upstream decryption, and runs `download` on recent file and image messages, so a changed media layout turns the test red instead of reading as "not cached". The test keeps the reader's temp files in its own folder, so another reader running at the same time no longer turns it red (#21).
+
 ## [0.5.0] - 2026-12-22
 
 ### New
