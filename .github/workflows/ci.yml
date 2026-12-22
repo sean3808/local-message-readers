@@ -68,3 +68,12 @@ jobs:
             & (Join-Path $bin "$name.exe") --help | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "$name --help exited with $LASTEXITCODE" }
           }
+
+      - name: Installed skill matches the commit
+        shell: pwsh
+        run: |
+          $bin = (uv tool dir --bin).Trim()
+          $skill = & (Join-Path $bin 'message-reader-skill-path.exe')
+          if ($LASTEXITCODE -ne 0) { throw "message-reader-skill-path exited with $LASTEXITCODE" }
+          uv run --no-project python scripts/check_installed_skill.py $skill
+          if ($LASTEXITCODE -ne 0) { throw 'The installed skill differs from the commit' }

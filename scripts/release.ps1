@@ -9,7 +9,9 @@
       2. Set the version with `uv version` (updates pyproject.toml and uv.lock), commit it and push main.
          Skipped when the project already has this version.
       3. Wait for the CI workflow (.github/workflows/ci.yml) on that commit to pass.
-      4. Reinstall the global tool from the working tree (non-editable, ADR-0011) and run both readers' --help.
+      4. Reinstall the global tool from the working tree (non-editable, ADR-0011), run both readers' --help, and
+         check that the message-reader skill at the path `message-reader-skill-path` prints is the one of the
+         release commit (scripts/check_installed_skill.py: same files, same SHA-256).
       5. Create the annotated tag v<Version> and push it. The Release workflow then tests the tag and publishes
          the GitHub Release with that CHANGELOG.md section as its notes.
     Nothing is tagged unless steps 1-4 pass. Rerunning with the same version after a failure is safe.
@@ -97,6 +99,8 @@ $bin = (Invoke-Native 'uv tool dir --bin' { uv tool dir --bin }).Trim()
 foreach ($name in 'teams-reader', 'wechat-reader') {
     Invoke-Native "$name --help" { & (Join-Path $bin "$name.exe") --help } | Out-Null
 }
+$skill = (Invoke-Native 'message-reader-skill-path' { & (Join-Path $bin 'message-reader-skill-path.exe') } | Out-String).Trim()
+Invoke-Native 'installed skill check' { uv run python scripts/check_installed_skill.py $skill } | Out-Null
 Write-Step 'global tool reinstalled from the release commit'
 
 # 5. Tag and push; the Release workflow publishes the GitHub Release
