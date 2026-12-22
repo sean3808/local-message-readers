@@ -87,6 +87,10 @@ The five standard labels from mattpocock/skills are used, with their names uncha
 
 Single-context: one `GLOSSARY.md` at the root plus `docs/adr/`. See `docs/agents/domain.md`.
 
+## Closeout
+
+For closeout's full-suite check, commit and push the changes, wait for CI to succeed, then run `uv run python scripts/record_ci_green_tree.py` before closeout. A dirty tree or a commit without a CI success leaves the full-suite check blocked; closeout does not run it locally.
+
 ## Commit blocklist
 
 Install the hook with `uv tool run pre-commit install`. Set `commit_blocklist` in the settings file (see Settings file) to the private UTF-8 blocklist path before committing; missing or unreadable configuration blocks the commit. To scan the entire committed tree, run `uv run python scripts/check_commit_blocklist.py --head`. Hits are reported as `<path>:<line>`; a path that itself matches is shown as `<file #N, name withheld>`, where N is its position in `git diff --cached --name-only` (or `git ls-tree -r --full-tree HEAD` with `--head`), so the output never contains a blocked string.
