@@ -24,6 +24,7 @@ _SCHEMA = {
     "teams_self_id": str,
     "refresh_min_interval_seconds": int,
     "wechat_exclude_conversations": list[str],
+    "wechat_image_decoder": list[str],
     "teams_exclude_conversations": list[str],
     "line_exclude_conversations": list[str],
     "line_include_official_conversations": list[str],

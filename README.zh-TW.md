@@ -22,7 +22,7 @@ Teams 的快取只保留最近一段時間的訊息，而 LINE 桌面版也不�
 - **只讀不寫。** 沒有任何發送、修改或刪除訊息的功能。
 - **Teams 只支援個人版帳號。** 公司或學校的工作帳號訊息讀不到。
 - **只讀得到這台電腦上已有的資料。** 桌面版軟體關著或登出的期間，那段時間的訊息不會自動補回；請先在手機與桌面版之間同步聊天記錄。reader 無法判斷資料是否完整，重要時請拿最新一則訊息跟手機對照。
-- **不支援：** 部分 WeChat 通話狀態、WeChat 4.x 加密的 `.dat` 圖片（`wechat-reader download` 會回報 `encrypted_unsupported`，不會嘗試解密），以及大部分 LINE 媒體：`line-reader download` 只會複製你儲存過或從這台電腦傳出的檔案，以及你儲存過的圖片（見步驟 4）。
+- **不支援：** 部分 WeChat 通話狀態、WeChat 4.x 加密的 `.dat` 圖片（除非你設定自己的解碼器；本專案不附解碼器，沒設定時 `wechat-reader download` 會回報 `encrypted_unsupported`），以及大部分 LINE 媒體：`line-reader download` 只會複製你儲存過或從這台電腦傳出的檔案，以及你儲存過的圖片（見步驟 4）。
 - **非官方專案。** 本專案與 WeChat、LINE、Microsoft 沒有任何隸屬關係，也未獲其認可。
 - **平台條款。** LINE 與 WeChat 的金鑰是從執行中應用程式的記憶體讀出的，這可能違反平台的使用條款。
 - **他人的訊息。** agent 讀到的內容（包括別人寫的訊息）會進入 AI 模型的 context。請考慮對方是否同意。
@@ -74,7 +74,7 @@ uv run wechat-reader recent --since "2026-01-01 09:00:00"
 uv run wechat-reader download <message-id> --conversation <對話> --to <目的資料夾> --time <時間>
 ```
 
-`download` 會把本機快取的檔案、影片／縮圖與明文圖片安全複製到 `<目的資料夾>`（必須位於 WeChat 帳號資料夾之外），不覆寫既有檔案（必要時加上 ` (1)` 後綴），並於輸出附帶 `time` 與 `timestamp` 供核對命中訊息。WeChat 4.x 加密的 `.dat` 圖片會回報 `encrypted_unsupported` 且不會複製。請從 `messages`、`search` 或 `recent` 輸出中同一則訊息取得 `<message-id>`（`id`）與 `<時間>`（`time`）（`local_id` 會在各個分片資料庫重新起算，因此 `--time` 是標準用法；若省略且有多則訊息共用同一個 `id`，會回傳錯誤與 `alternatives`）。
+`download` 會把本機快取的檔案、影片／縮圖與明文圖片安全複製到 `<目的資料夾>`（必須位於 WeChat 帳號資料夾之外），不覆寫既有檔案（必要時加上 ` (1)` 後綴），並於輸出附帶 `time` 與 `timestamp` 供核對命中訊息。圖片會取這台電腦上最大的尺寸，並以 `image_size`（`full`、`medium`、`thumbnail`）標示。WeChat 4.x 加密的 `.dat` 圖片只能透過你在設定檔 `wechat_image_decoder` 指定的解碼器指令匯出（本專案不附解碼器，見[解碼器契約](docs/wechat-image-decoder.md)）；沒設定時回報 `encrypted_unsupported`，解碼器失敗時回報 `decoder_failed`。請從 `messages`、`search` 或 `recent` 輸出中同一則訊息取得 `<message-id>`（`id`）與 `<時間>`（`time`）（`local_id` 會在各個分片資料庫重新起算，因此 `--time` 是標準用法；若省略且有多則訊息共用同一個 `id`，會回傳錯誤與 `alternatives`）。
 
 reader 不會記得已經給你看過什麼；`recent` 的 `--since` 時間由呼叫的人自己記。最穩的做法是把上次讀到最後一則訊息的 `time` 原樣傳回去：它帶著時差，電腦換了時區也還是指向同一個時刻。沒寫時差的時間會當成這台電腦的當地時間。公眾號（訂閱號、服務號）不會出現在 `conversations`、`search` 與 `recent` 的結果裡。若想在 `recent` 略過雜訊對話（例如遊戲群組），可在 `settings.toml` 的 `wechat_exclude_conversations` 填入對話 ID；排除會在 `--limit` 之前執行，並以 `excluded_messages` 回報整個時間範圍內被排除的訊息數（`conversations`、`messages` 與 `search` 仍會回傳這些對話）。
 

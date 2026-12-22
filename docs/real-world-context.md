@@ -59,7 +59,9 @@ The owner considers all of the first group very serious and did not rank within 
 - Fetching LINE content from LINE's servers. `line-reader download` copies only what is saved on this computer: files the user saved or sent from it, and images the user saved. It does not copy files never downloaded here (the user can save the file in LINE Desktop and try again), other image, video or audio messages, anything on network or mapped drives or behind links, or a copy that cannot be shown to be the original's size.
 - Anything other than Windows, Teams work accounts, and sending messages (see the README's Limits section).
 
-**Not available yet, but wanted:** encrypted WeChat images (#72), and the encrypted images and videos LINE Desktop caches (#79). Do not treat these as permanently out of scope.
+**Needs a decoder the user provides:** encrypted WeChat images. `wechat-reader download` exports them only through the configured command (`docs/wechat-image-decoder.md`); none ships with this project.
+
+**Not available yet, but wanted:** the encrypted images and videos LINE Desktop caches (#79). Do not treat these as permanently out of scope.
 
 **Not ruled out**, so still supported *(inferred)*: several agents querying at the same time, and reading again soon after a chat application upgrade (for WeChat see ADR-0004).
 
