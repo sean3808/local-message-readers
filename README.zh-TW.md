@@ -106,6 +106,8 @@ uv run line-reader conversations
 
 一對一對話、群組、多人聊天室、OpenChat 社群聊天室與子聊天室都會列為對話；OpenChat 討論串不會列在對話清單中，其回覆會附掛在所屬社群聊天室下並帶 `thread_id`。官方帳號會照常寫入封存，預設從 `conversations`、`search` 與 `recent` 排除，除非將 ID 列入 `line_include_official_conversations`（不列入白名單仍可用 `messages <官方帳號>` 讀取）。在 `conversations`、`search` 或 `recent` 加上 `--folder <名稱>` 可只輸出該 LINE 桌面版自訂聊天室分類內的對話（資料夾內的官方帳號也會一併顯示）。若想在 `recent` 略過雜訊對話，可在 `line_exclude_conversations` 填入對話 ID（在 `--limit` 之前排除並回報 `excluded_messages`）。更新節流沿用 Teams 的設定。部分更新的回報方式與 Teams 相同（`refresh.stale_conversations`）。
 
+LINE 的回覆會帶 `quoted`，內含原訊息的 `author`、`time`、`text` 與 `is_self`（被引用的話是不是你說的）；原訊息已找不到時，四個欄位都是 `null`。`search` 的 `hit_in_quote` 為 true，表示至少有一個命中的關鍵字出現在引用內容、而不在訊息本身的內文，與 Teams 相同。
+
 LINE 的 `recent` 會從嚴格晚於 `--since` 的最早訊息開始，並保留分頁邊界上同一時間的所有訊息。要繼續讀取，原樣傳回最後一筆 `time`。更新不完整或失敗時，保留原本的游標，直到下一次成功更新。更新失敗後可用 `--no-refresh` 查詢已封存的紀錄。`recent` 依發送時間查詢，若事後補進的訊息時間在游標當下或更早，須從更早的時間重查。同名對話請從錯誤的 `alternatives` 清單選擇 ID。
 
 ### 5. Teams：下載附件（第一次登入）

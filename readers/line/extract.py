@@ -22,6 +22,20 @@ _CONTENT_TYPE_NAMES: dict[int, str] = {
 }
 
 
+# Value of _messageRelationType for a reply; the other values (such as a forward) do not make a quote.
+_REPLY_RELATION = 3
+
+
+@dataclass(frozen=True)
+class MissingOriginal:
+    """A message in the snapshot that quotes an original the snapshot could not supply."""
+
+    message: dict[str, Any]
+    original_id: str
+    own_id: str | None
+    read_failed: bool
+
+
 @dataclass
 class LineSnapshotData:
     """Normalized conversations, messages, and per-item failures extracted from one LINE snapshot."""
@@ -30,6 +44,7 @@ class LineSnapshotData:
     messages: list[dict[str, Any]]
     failures: list[str]
     stale_conversations: set[str]
+    missing_originals: list[MissingOriginal]
     folders: dict[str, list[str]] = field(default_factory=dict)
     folder_error: str | None = None
 
@@ -213,21 +228,38 @@ def _normalize_content(
     return msg_type, raw or f"[{msg_type}]", []
 
 
+def build_quote(original: dict[str, Any] | None, own_id: str | None) -> dict[str, Any]:
+    """The `quoted` value for a reply; every field is null when the original is unavailable (None)."""
+    if original is None:
+        return {"author": None, "time": None, "text": None, "is_self": None}
+    sender_id = original["sender_id"]
+    return {
+        "author": original["sender"] or None,
+        "time": format_line_time(original["timestamp"]) if original["timestamp"] > 0 else None,
+        "text": original["text"],
+        "is_self": sender_id == own_id if sender_id and own_id is not None else None,
+    }
+
+
 def _extract_messages(
     conn: Any,
     tables: set[str],
     own_ids: OwnIds,
     sender_names: dict[str, str],
     thread_parents: dict[str, str],
-) -> tuple[list[dict[str, Any]], list[str], set[str]]:
+) -> tuple[list[dict[str, Any]], list[str], set[str], list[MissingOriginal]]:
     if "_message" not in tables:
         raise ValueError("LINE database is missing the _message table")
 
     messages: list[dict[str, Any]] = []
     failures: list[str] = []
     stale_conversations: set[str] = set()
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    unreadable: set[tuple[str, str]] = set()
+    replies: list[tuple[dict[str, Any], str]] = []
     for r in conn.execute(
-        "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata "
+        "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata, "
+        "_relatedMessageId, _messageRelationType "
         "FROM _message ORDER BY _createdTime ASC, _id ASC"
     ):
         mid = r["_id"]
@@ -259,6 +291,7 @@ def _extract_messages(
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
             stale_conversations.add(conversation_id)
+            unreadable.add((conversation_id, str(mid)))
             continue
 
         msg: dict[str, Any] = {
@@ -281,7 +314,19 @@ def _extract_messages(
         if thread_id is not None:
             msg["thread_id"] = thread_id
         messages.append(msg)
-    return messages, failures, stale_conversations
+        by_key[conversation_id, msg["id"]] = msg
+        if r["_messageRelationType"] == _REPLY_RELATION:
+            replies.append((msg, str(r["_relatedMessageId"] or "")))
+
+    missing_originals: list[MissingOriginal] = []
+    for msg, original_id in replies:
+        key = (msg["conversation_id"], original_id)
+        own_id = own_ids.in_conversation(msg["conversation_id"])
+        original = by_key.get(key)
+        msg["quoted"] = build_quote(original, own_id)
+        if original is None:
+            missing_originals.append(MissingOriginal(msg, original_id, own_id, key in unreadable))
+    return messages, failures, stale_conversations, missing_originals
 
 
 def _extract_conversations(
@@ -425,7 +470,9 @@ def read_line_data(conn: Any) -> LineSnapshotData:
     thread_parents = _read_thread_parents(conn, tables)
     contacts, sender_names = _load_contacts_and_senders(conn, tables)
     own_ids = _read_own_ids(conn, tables)
-    messages, failures, stale = _extract_messages(conn, tables, own_ids, sender_names, thread_parents)
+    messages, failures, stale, missing_originals = _extract_messages(
+        conn, tables, own_ids, sender_names, thread_parents
+    )
     conversations = _extract_conversations(conn, tables, contacts, set(thread_parents))
     folders, folder_error = _extract_folders(conn, tables)
     return LineSnapshotData(
@@ -433,6 +480,7 @@ def read_line_data(conn: Any) -> LineSnapshotData:
         messages=messages,
         failures=failures,
         stale_conversations=stale,
+        missing_originals=missing_originals,
         folders=folders,
         folder_error=folder_error,
     )

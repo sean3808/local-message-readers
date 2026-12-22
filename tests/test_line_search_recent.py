@@ -74,7 +74,9 @@ def _create_line_db(path: Path) -> None:
                 _createdTime INTEGER,
                 _text TEXT,
                 _contentType INTEGER,
-                _contentMetadata TEXT
+                _contentMetadata TEXT,
+                _relatedMessageId TEXT,
+                _messageRelationType INTEGER
             );
             CREATE TABLE _profile (
                 _mid TEXT PRIMARY KEY,
@@ -113,7 +115,7 @@ def _create_line_db(path: Path) -> None:
                 ('t_thread_fictional', 1761297250500, 0);
         """)
         conn.execute("""
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_old_excluded', 'c_noisy_fictional', 'u_alice_fictional', 1761293400000, 'Before since excluded', 0, NULL),
                 ('msg_dm_1', 'u_alice_fictional', 'u_alice_fictional', 1761297060000, '海運提單已寄出', 0, NULL),
                 ('msg_ex_1', 'c_noisy_fictional', 'u_alice_fictional', 1761297120000, 'Excluded 1 電放', 0, NULL),
@@ -260,7 +262,7 @@ def test_line_recent_round_trips_last_time_without_gaps_or_repeats(
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute("""
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_same_sec', 'u_alice_fictional', 'u_alice_fictional', 1761297250800, '同秒續傳訊息', 0, NULL),
                 ('msg_later', 'u_alice_fictional', 'u_alice_fictional', 1761297260000, '後續新訊息', 0, NULL);
         """)
@@ -402,19 +404,19 @@ def test_recent_subsecond_round_trip_excludes_earlier_same_second_message(tmp_pa
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_ms_1", "u_alice_fictional", "u_alice_fictional", 1761297000123, "First ms", 0, None),
         )
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_ms_2", "u_alice_fictional", "u_alice_fictional", 1761297000456, "Second ms", 0, None),
         )
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_ms_3", "u_alice_fictional", "u_alice_fictional", 1761297000789, "Third ms", 0, None),
         )
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_ms_3_tied", "u_alice_fictional", "u_alice_fictional", 1761297000789, "Same ms", 0, None),
         )
     finally:

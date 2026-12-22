@@ -60,10 +60,19 @@ def _run_cli(archive_path: Path, *args: str) -> tuple[int, dict[str, Any]]:
     return proc.returncode, json.loads(proc.stdout)
 
 
+def _assert_quoted(quoted: dict[str, Any] | None) -> None:
+    if quoted is None:
+        return
+    assert quoted.keys() == {"author", "time", "text", "is_self"}
+    assert all(quoted[key] is None or isinstance(quoted[key], str) for key in ("author", "time", "text"))
+    assert quoted["is_self"] is None or isinstance(quoted["is_self"], bool)
+
+
 def _assert_messages(messages: list[dict[str, Any]]) -> None:
     for msg in messages:
         assert REQUIRED_MESSAGE_KEYS <= msg.keys()
         assert msg["conversation_id"]
+        _assert_quoted(msg["quoted"])
     stamps = [msg["timestamp"] for msg in messages]
     assert stamps == sorted(stamps)
 
@@ -94,6 +103,7 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
     assert code == 0, out
     assert out["refresh"]["status"] in {"ok", "skipped"}
     _assert_messages(out["messages"])
+    assert all(isinstance(msg["hit_in_quote"], bool) for msg in out["messages"])
 
     code, out = _run_cli(archive_path, "recent", "--since", "2000-01-01", "--limit", "5")
     assert code == 0, out
