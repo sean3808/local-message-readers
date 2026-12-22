@@ -49,6 +49,8 @@ The reader tries the full-size image, then the medium one, then the thumbnail, w
 - Every size failed: `status: "decoder_failed"`, with the `reason` and `image_size` of the largest size tried and all attempts in `decoder_failures`. Nothing is written to `--to`.
 - No decoder configured and no plain file: `status: "encrypted_unsupported"`, `reason: "encrypted_or_unrecognized_image"`, with the largest `image_size` found.
 
+A file of a larger size that is there but cannot be read, or is a link, is skipped and named in the result's `failures`.
+
 | Reason | Meaning |
 | --- | --- |
 | `decoder_not_started` | the program is missing or cannot be run, or is a batch file |

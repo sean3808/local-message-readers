@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -30,6 +31,7 @@ from readers.safe_copy import is_safe_component as _is_safe_component
 from readers.safe_copy import item as _item
 from readers.wechat_decoder import DecodeFailure, attempt_folder, decode
 from readers.wechat_decoder import detect_image_suffix as _detect_image_suffix
+from readers.wechat_store import PlaintextCleanupError
 
 REASON_HARDLINK_DB_UNAVAILABLE = "hardlink_db_unavailable"
 REASON_NO_MD5_IN_MESSAGE = "no_md5_in_message"
@@ -253,17 +255,26 @@ def _decode_candidate(
     path: str,
     digest: str,
     dest_dir: str,
-    image_size: str,
     known_md5s: set[str],
 ) -> dict[str, object]:
-    """Export one encrypted image through the decoder; raises DecodeFailure when the decoder does not deliver."""
-    kind = "thumbnail" if image_size == "thumbnail" else "image"
-    with attempt_folder() as folder:
-        copied = _copy_verified(kind, path, folder, os.path.basename(path), digest)
-        if copied["status"] != "resolved":
-            return {**copied, "kind": "image"}
-        output, ext, output_digest = decode(command, str(copied["path"]), folder, known_md5s)
-        return _copy_verified(kind, output, dest_dir, Path(path).stem + ext, output_digest)
+    """Export one encrypted image through the decoder; raises DecodeFailure when the decoder does not deliver.
+
+    A failure leaves nothing in dest_dir, also when it is the temp folder that cannot be deleted afterwards.
+    """
+    exported: dict[str, object] | None = None
+    try:
+        with attempt_folder() as folder:
+            copied = _copy_verified("image", path, folder, os.path.basename(path), digest)
+            if copied["status"] != "resolved":
+                return copied
+            output, ext, output_digest = decode(command, str(copied["path"]), folder, known_md5s)
+            exported = _copy_verified("image", output, dest_dir, Path(path).stem + ext, output_digest)
+    except PlaintextCleanupError:
+        if exported is not None and exported["status"] == "resolved":
+            with contextlib.suppress(OSError):
+                os.unlink(str(exported["path"]))
+        raise
+    return exported
 
 
 def _resolve_row_reference(
@@ -276,48 +287,80 @@ def _resolve_row_reference(
     decoder_command: list[str] | None,
     hardlink_db_path: str | None,
     message_md5s: list[str],
+    failures: list[str],
 ) -> dict[str, object] | None:
-    """Export the image the message row refers to itself, or return None when no file of it is on this computer."""
+    """Export the image the message row refers to itself, or return None when no file of it is on this computer.
+
+    A file that is there but cannot be used is listed in failures, unless a larger one was exported.
+    """
     name = _reference_name(packed_info)
     if name is None:
         return None
-    chat_dir = hashlib.md5(conversation_id.encode("utf-8")).hexdigest()
+    conversation_dir = hashlib.md5(conversation_id.encode("utf-8")).hexdigest()
     month = datetime.fromtimestamp(create_ts).strftime("%Y-%m")
 
     found: list[tuple[str, str, str, bytes]] = []
+    skipped: list[tuple[str, str]] = []
     for image_size, suffix in _IMAGE_SIZES:
-        path, _ = _validate_candidate_path(msg_root, ["attach", chat_dir, month, "Img", f"{name}{suffix}.dat"])
+        path, problem = _validate_candidate_path(
+            msg_root, ["attach", conversation_dir, month, "Img", f"{name}{suffix}.dat"]
+        )
         if path is None:
+            if problem != REASON_FILE_MISSING:
+                skipped.append((image_size, problem))
             continue
         try:
             digest, header = _hash_file(path)
         except OSError:
+            skipped.append((image_size, REASON_FILE_MISSING))
             continue
         found.append((image_size, path, digest, header))
-    if not found:
-        return None
 
-    failures: list[dict[str, str]] = []
+    entry = _export_largest(
+        found, dest_dir,
+        decoder_command=decoder_command, hardlink_db_path=hardlink_db_path, message_md5s=message_md5s,
+    ) if found else None
+    order = [image_size for image_size, _ in _IMAGE_SIZES]
+    used = order.index(entry["image_size"]) if entry and entry["status"] == "resolved" else len(order)
+    failures.extend(
+        f"{image_size} image file skipped: {reason}"
+        for image_size, reason in skipped if order.index(image_size) < used
+    )
+    return entry
+
+
+def _export_largest(
+    found: list[tuple[str, str, str, bytes]],
+    dest_dir: str,
+    *,
+    decoder_command: list[str] | None,
+    hardlink_db_path: str | None,
+    message_md5s: list[str],
+) -> dict[str, object]:
+    """One item for the files found (image_size, path, SHA-256, header), largest first."""
+    attempts: list[dict[str, str]] = []
     for image_size, path, digest, header in found:
         ext = _detect_image_suffix(header)
         if ext is not None:
-            kind = "thumbnail" if image_size == "thumbnail" else "image"
-            entry = _copy_verified(kind, path, dest_dir, Path(path).stem + ext, digest)
+            entry = _copy_verified("image", path, dest_dir, Path(path).stem + ext, digest)
         elif decoder_command:
             known = _known_md5s(hardlink_db_path, message_md5s, os.path.basename(path))
             try:
-                entry = _decode_candidate(decoder_command, path, digest, dest_dir, image_size, known)
+                entry = _decode_candidate(decoder_command, path, digest, dest_dir, known)
             except DecodeFailure as failure:
-                failures.append({"image_size": image_size, "reason": failure.reason})
+                attempts.append({"image_size": image_size, "reason": failure.reason})
                 continue
         else:
             continue
-        return {**entry, "image_size": image_size, **({"decoder_failures": failures} if failures else {})}
+        # Only a resolved item is called a thumbnail; an unresolved one keeps kind "image"
+        if image_size == "thumbnail" and entry["status"] == "resolved":
+            entry = {**entry, "kind": "thumbnail"}
+        return {**entry, "image_size": image_size, **({"decoder_failures": attempts} if attempts else {})}
 
-    if failures:
-        first = failures[0]
+    if attempts:
+        first = attempts[0]
         return _item("image", "decoder_failed", first["reason"], image_size=first["image_size"],
-                     decoder_failures=failures)
+                     decoder_failures=attempts)
     return _item("image", "encrypted_unsupported", REASON_ENCRYPTED_IMAGE, image_size=found[0][0])
 
 
@@ -333,11 +376,13 @@ def resolve_and_download_media(
     create_ts: int = 0,
     packed_info: object = None,
     decoder_command: list[str] | None = None,
+    failures: list[str] | None = None,
 ) -> list[dict[str, object]]:
     """Resolve a WeChat message's cached media and safely copy it to dest_dir.
 
     hardlink.db is asked first; for an image it does not resolve, the file reference in the message row
     (conversation_id, create_ts, packed_info) is followed, and an encrypted file goes to decoder_command.
+    Image files that are there but cannot be used are appended to failures.
     """
     items = _resolve_from_content(hardlink_db_path, msg_root, local_type, content, dest_dir, is_group=is_group)
     base_type, _ = _split_msg_type(local_type)
@@ -347,6 +392,7 @@ def resolve_and_download_media(
             decoder_command=decoder_command,
             hardlink_db_path=hardlink_db_path,
             message_md5s=_message_image_md5s(content, local_type, is_group),
+            failures=[] if failures is None else failures,
         )
         if referenced is not None:
             return [referenced]

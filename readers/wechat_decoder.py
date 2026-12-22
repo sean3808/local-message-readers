@@ -167,8 +167,9 @@ if sys.platform == "win32":
 
     _CREATE_SUSPENDED = 0x00000004
     _KILL_ON_JOB_CLOSE = 0x00002000
-    _BASIC_ACCOUNTING = 1
+    _PROCESS_ID_LIST = 3
     _EXTENDED_LIMIT = 9
+    _SYNCHRONIZE = 0x00100000
 
     class _BasicLimits(ctypes.Structure):
         _fields_ = [
@@ -193,13 +194,11 @@ if sys.platform == "win32":
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
-    class _Accounting(ctypes.Structure):
+    class _ProcessIds(ctypes.Structure):
         _fields_ = [
-            ("Times", ctypes.c_int64 * 4),
-            ("TotalPageFaultCount", wintypes.DWORD),
-            ("TotalProcesses", wintypes.DWORD),
-            ("ActiveProcesses", wintypes.DWORD),
-            ("TotalTerminatedProcesses", wintypes.DWORD),
+            ("NumberOfAssignedProcesses", wintypes.DWORD),
+            ("NumberOfProcessIdsInList", wintypes.DWORD),
+            ("ProcessIdList", ctypes.c_size_t * 1024),
         ]
 
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -213,6 +212,9 @@ if sys.platform == "win32":
     _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
 
     def _create_job() -> int:
@@ -228,18 +230,17 @@ if sys.platform == "win32":
         return job
 
     def _end_job(job: int) -> None:
-        """Kill every process in the job and wait until they are gone, so their files can be deleted."""
+        """Kill every process in the job and wait until they have exited, so their files can be deleted."""
+        # The job counts a killed process as gone before it has exited, so wait on the processes themselves
+        ids = _ProcessIds()
+        _kernel32.QueryInformationJobObject(job, _PROCESS_ID_LIST, ctypes.byref(ids), ctypes.sizeof(ids), None)
+        listed = ids.ProcessIdList[:ids.NumberOfProcessIdsInList]
+        handles = [handle for pid in listed if (handle := _kernel32.OpenProcess(_SYNCHRONIZE, False, pid))]
         _kernel32.TerminateJobObject(job, 1)
-        accounting = _Accounting()
         deadline = time.monotonic() + CLEANUP_SECONDS
-        while (
-            _kernel32.QueryInformationJobObject(
-                job, _BASIC_ACCOUNTING, ctypes.byref(accounting), ctypes.sizeof(accounting), None
-            )
-            and accounting.ActiveProcesses
-            and time.monotonic() < deadline
-        ):
-            time.sleep(_POLL_SECONDS)
+        for handle in handles:
+            _kernel32.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000)))
+            _kernel32.CloseHandle(handle)
         _kernel32.CloseHandle(job)
 
 

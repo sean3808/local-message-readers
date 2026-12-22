@@ -489,6 +489,7 @@ def download_media(store: WeChatStore, message_id, conversation, dest_dir, time_
         create_ts=create_ts,
         packed_info=packed_info,
         decoder_command=get_setting("wechat_image_decoder"),
+        failures=failures,
     )
     return {
         "conversation": _conversation(ctx),

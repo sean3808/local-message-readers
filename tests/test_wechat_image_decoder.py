@@ -47,14 +47,14 @@ class Env:
             monkeypatch, tmp_path, hardlink_db=self.hardlink_db, msg_dbs=[(self.msg_db, MSG_TABLE)]
         )
         month = datetime.fromtimestamp(TS).strftime("%Y-%m")
-        self.chat_dir = hashlib.md5(b"wxid_alice").hexdigest()
+        self.conversation_dir = hashlib.md5(b"wxid_alice").hexdigest()
         self.month = month
-        self.img_dir = self.msg_root / "attach" / self.chat_dir / month / "Img"
+        self.img_dir = self.msg_root / "attach" / self.conversation_dir / month / "Img"
         self.img_dir.mkdir(parents=True)
         self.dest = tmp_path / "out"
         self.dest.mkdir()
         hl = _make_hardlink_db(self.hardlink_db)
-        hl.execute("INSERT INTO dir2id (rowid, username) VALUES (1, ?), (2, ?)", (self.chat_dir, month))
+        hl.execute("INSERT INTO dir2id (rowid, username) VALUES (1, ?), (2, ?)", (self.conversation_dir, month))
         hl.commit()
         hl.close()
 
@@ -229,6 +229,8 @@ elif mode == "orphan":
     write(output, payload)
 elif mode == "tamper":
     write(source, b"changed")
+    with open(source, "rb") as f:
+        write(os.path.join(record, "tampered"), f.read())
     write(output, payload)
 elif mode == "big":
     write(output, bytes(2 * 1024 * 1024))
@@ -318,6 +320,7 @@ def test_decoder_writing_into_its_source_leaves_the_wechat_file_alone(env: Env) 
     env.message()
     code, _ = env.download(wechat_image_decoder=_decoder(env))
     assert code == 0
+    assert (env.tmp_path / "record" / "tampered").read_bytes() == b"changed"
     assert source.read_bytes() == _sealed("tamper")
 
 
@@ -486,6 +489,7 @@ def test_decoded_image_is_checked_against_a_known_md5(env: Env, md5_attribute: s
         assert code == 1
         assert out["items"] == [_failed("full", "decoder_md5_mismatch")]
         assert env.written() == []
+        assert _temp_leftovers() == []
 
 
 def test_md5_of_another_size_is_not_checked(env: Env) -> None:
@@ -571,3 +575,108 @@ def test_temp_folder_that_cannot_be_deleted_is_reported(env: Env, monkeypatch: p
     code, out = env.download(wechat_image_decoder=_decoder(env))
     assert code == 3
     assert "delete it manually" in out["error"]
+
+
+def test_resolving_hardlink_file_wins_over_the_row_reference(env: Env) -> None:
+    (env.img_dir / "other.dat").write_bytes(JPEG)
+    env.hardlink("ab" * 16, "other.dat")
+    env.file("full", JPEG + b"referenced")
+    env.message()
+    code, out = env.download()
+    assert code == 0
+    assert out["items"] == [_resolved(env, "image", "medium", "other.jpg")]
+    assert env.written() == ["other.jpg"]
+
+
+def test_missing_larger_file_is_not_listed_in_failures(env: Env) -> None:
+    env.file("thumbnail", JPEG)
+    env.message()
+    code, out = env.download()
+    assert code == 0
+    assert out["failures"] == []
+
+
+def test_unreadable_larger_file_is_listed_in_failures(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    hash_file = wechat_media._hash_file
+
+    def locked_full(path: str):
+        if path.endswith("_h.dat"):
+            raise PermissionError(path)
+        return hash_file(path)
+
+    monkeypatch.setattr(wechat_media, "_hash_file", locked_full)
+    env.file("full", JPEG)
+    env.file("medium", JPEG)
+    env.message()
+    code, out = env.download()
+    assert code == 0
+    assert out["items"] == [_resolved(env, "image", "medium", f"{NAME}.jpg")]
+    assert out["failures"] == ["full image file skipped: file_missing"]
+
+
+@pytest.mark.parametrize("smaller_present", [True, False])
+def test_rejected_larger_file_is_listed_in_failures(env: Env, smaller_present: bool) -> None:
+    winapi = pytest.importorskip("_winapi")
+    target = env.tmp_path / "elsewhere"
+    target.mkdir()
+    winapi.CreateJunction(str(target), str(env.img_dir / f"{NAME}_h.dat"))
+    if smaller_present:
+        env.file("medium", JPEG)
+    env.message()
+    code, out = env.download()
+    assert code == (0 if smaller_present else 1)
+    assert out["failures"] == ["full image file skipped: symlink_rejected"]
+
+
+def test_unreadable_smaller_file_is_not_listed_in_failures(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    hash_file = wechat_media._hash_file
+
+    def locked_thumbnail(path: str):
+        if path.endswith("_t.dat"):
+            raise PermissionError(path)
+        return hash_file(path)
+
+    monkeypatch.setattr(wechat_media, "_hash_file", locked_thumbnail)
+    env.file("full", JPEG)
+    env.file("thumbnail", JPEG)
+    env.message()
+    code, out = env.download()
+    assert code == 0
+    assert out["failures"] == []
+
+
+def test_cleanup_failure_after_a_successful_decode_leaves_nothing_in_to(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wechat_decoder.shutil, "rmtree", lambda *args, **kwargs: None)
+    monkeypatch.setattr(wechat_decoder, "CLEANUP_SECONDS", 0)
+    env.file("medium", _sealed("ok"))
+    env.message()
+    code, out = env.download(wechat_image_decoder=_decoder(env))
+    assert code == 3
+    assert "delete it manually" in out["error"]
+    assert env.written() == []
+
+
+@pytest.mark.parametrize("payload", [JPEG, _sealed("ok")], ids=["plain", "decoded"])
+def test_thumbnail_that_cannot_be_copied_keeps_the_image_kind(
+    env: Env, monkeypatch: pytest.MonkeyPatch, payload: bytes
+) -> None:
+    copy_verified = wechat_media._copy_verified
+
+    def changing_source(kind, src_path, dest_dir, dest_name, digest):
+        if dest_dir == str(env.dest):
+            return {"kind": kind, "status": "not_found", "reason": "source_changed_during_copy"}
+        return copy_verified(kind, src_path, dest_dir, dest_name, digest)
+
+    monkeypatch.setattr(wechat_media, "_copy_verified", changing_source)
+    env.file("thumbnail", payload)
+    env.message()
+    code, out = env.download(wechat_image_decoder=_decoder(env))
+    assert code == 1
+    assert out["items"] == [{
+        "kind": "image",
+        "status": "not_found",
+        "reason": "source_changed_during_copy",
+        "image_size": "thumbnail",
+    }]
