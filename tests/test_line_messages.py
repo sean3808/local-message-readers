@@ -315,20 +315,17 @@ def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_pa
         conn.close()
 
     code = line_main([*args, "--refresh", "messages", "u_bob_fictional"])
-    assert code == 1
+    assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["failures"]) == 2
     assert any("msg_bob_bad_json" in f for f in payload["failures"])
     assert any("msg_bob_non_obj" in f for f in payload["failures"])
-    assert "u_bob_fictional" in payload["error"]
+    assert payload["messages"] == previous["messages"]
     assert payload["refresh"]["status"] == "partial"
     assert payload["refresh"]["current_up_to"] == previous["refresh"]["current_up_to"]
-    assert line_main([*args, "--no-refresh", "messages", "u_bob_fictional"]) == 0
-    archived = json.loads(capsys.readouterr().out)
-    assert archived["messages"] == previous["messages"]
     assert line_main([*args, "recent", "--since", "0"]) == 0
     recent = json.loads(capsys.readouterr().out)
-    assert all(m["conversation_id"] != "u_bob_fictional" for m in recent["messages"])
+    assert {m["id"] for m in previous["messages"]} <= {m["id"] for m in recent["messages"]}
     assert any(m["id"] == "msg_alice_text" for m in recent["messages"])
     # Rule A2: refresh with failures must not leave a clean-refresh token
     assert Archive(archive_path).get_clean_refresh("line") is None
@@ -387,7 +384,7 @@ def test_malformed_message_time_and_unknown_conversation_are_refresh_failures(tm
     assert partial["refresh"]["status"] == "partial"
     assert any("msg_no_time" in failure for failure in partial["failures"])
     assert any("msg_fraction_ms" in failure for failure in partial["failures"])
-    assert all(m["conversation_id"] != "u_bob_fictional" for m in partial["messages"])
+    assert partial["messages"] == before["messages"]
 
     conn = _open_encrypted_rw(db_file)
     try:

@@ -15,8 +15,7 @@ from conftest import settings_args, write_settings
 import key_extractor
 from readers.archive import Archive
 from readers.line.cli import main as line_main
-from readers.line.sync import LineIngestOutcome
-from readers.refresh import profile_key
+from readers.refresh import RefreshOutcome, profile_key
 from tests.test_line_conversations import TEST_PASSPHRASE, _create_encrypted_line_db
 
 TZ = timezone(timedelta(hours=8))
@@ -239,7 +238,7 @@ def test_failed_refresh_outcome_clears_token_and_next_run_refreshes(
     with (
         patch(
             "readers.line.sync.ingest_line",
-            return_value=LineIngestOutcome(success=False, failures=["db locked"], error="db locked"),
+            return_value=RefreshOutcome(success=False, failures=["db locked"], error="db locked"),
         ),
         patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=10)),
     ):
@@ -341,7 +340,7 @@ def test_failed_refresh_with_empty_archive_returns_error(
 
     with patch(
         "readers.line.sync.ingest_line",
-        return_value=LineIngestOutcome(success=False, failures=["corrupt db"], error="corrupt db"),
+        return_value=RefreshOutcome(success=False, failures=["corrupt db"], error="corrupt db"),
     ):
         code, out = _run_line("conversations", settings_file=settings, archive_path=arc_path, capsys=capsys)
 
@@ -406,7 +405,7 @@ def test_current_up_to_reflects_last_successful_line_merge(
     # Failed forced refresh must not alter current_up_to
     with patch(
         "readers.line.sync.ingest_line",
-        return_value=LineIngestOutcome(success=False, error="decrypt failed"),
+        return_value=RefreshOutcome(success=False, error="decrypt failed"),
     ):
         code2, out2 = _run_line(
             "conversations",

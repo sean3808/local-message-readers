@@ -10,13 +10,13 @@ import os
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ccl_chromium_reader.ccl_chromium_indexeddb import WrappedIndexDB
 
 from readers.archive import Archive
+from readers.refresh import RefreshOutcome
 from readers.settings import get_path_setting
 from readers.snapshot_dir import remove_snapshot_dir
 from readers.teams.identity import resolve_self_id
@@ -45,13 +45,6 @@ def get_tfl_profile_dir() -> Path:
         return configured
     base = os.environ.get("LOCALAPPDATA") or ""
     return Path(base) / DEFAULT_PROFILE_REL
-
-
-@dataclass
-class IngestOutcome:
-    success: bool
-    failures: list[str] = field(default_factory=list)
-    error: str | None = None
 
 
 class SnapshotError(Exception):
@@ -204,8 +197,13 @@ def _copy_cache_snapshot(profile_dir: Path, cache_dir: str) -> tuple[Path, Path 
 
 
 def _normalize_replychains(
-    records: dict[Any, Any], failures: list[str], *, report_degraded: bool = True
+    records: dict[Any, Any],
+    failures: list[str],
+    *,
+    report_degraded: bool = True,
+    unreadable: set[Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """Normalize the messages of all chains. Conversations that lost a message are added to `unreadable`."""
     self_id = resolve_self_id()
     messages = []
     for k, r in records.items():
@@ -217,6 +215,8 @@ def _normalize_replychains(
             continue
         if not isinstance(msg_map, dict):
             failures.append(f"Could not parse record: store='replychains', key='{conv_id}', seq={seq}: messageMap is not a dict")
+            if unreadable is not None:
+                unreadable.add(conv_id)
             continue
         for mid, m in msg_map.items():
             try:
@@ -235,6 +235,8 @@ def _normalize_replychains(
                 failures.append(
                     f"Could not parse record: store='replychains', key='{conv_id}', id='{mid}', seq={seq}: {type(e).__name__}"
                 )
+                if unreadable is not None:
+                    unreadable.add(conv_id)
     return messages
 
 
@@ -268,8 +270,8 @@ def read_cache_messages(profile_dir: Path, failures: list[str]) -> list[dict[str
 def ingest_cache(
     archive: Archive,
     profile_dir: Path,
-) -> IngestOutcome:
-    """Copy the WV2Profile_tfl\\IndexedDB snapshot to a temp area, parse and import it into the archive, and return an IngestOutcome."""
+) -> RefreshOutcome:
+    """Copy the WV2Profile_tfl\\IndexedDB snapshot to a temp area, parse and import it into the archive, and return a RefreshOutcome."""
     failures: list[str] = []
     cache_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
     try:
@@ -278,7 +280,7 @@ def ingest_cache(
         except SnapshotError as e:
             err = str(e)
             failures.append(err)
-            return IngestOutcome(success=False, failures=failures, error=err)
+            return RefreshOutcome(success=False, failures=failures, error=err)
 
         # 1. Import conversations
         try:
@@ -288,7 +290,7 @@ def ingest_cache(
         except Exception as e:  # noqa: BLE001
             err = f"Failed to parse the Teams snapshot: {e}"
             failures.append(err)
-            return IngestOutcome(success=False, failures=failures, error=err)
+            return RefreshOutcome(success=False, failures=failures, error=err)
 
         normalised_conversations = []
         observed_ms = time.time() * 1000.0
@@ -337,15 +339,17 @@ def ingest_cache(
         except Exception as e:  # noqa: BLE001
             err = f"Failed to parse the Teams replychains snapshot: {e}"
             failures.append(err)
-            return IngestOutcome(success=False, failures=failures, error=err)
+            return RefreshOutcome(success=False, failures=failures, error=err)
 
-        if UNKNOWN_KEY in failed_keys:
+        unreadable: set[Any] = set()
+        all_norm_messages = _normalize_replychains(latest_replychains, failures, unreadable=unreadable)
+        tainted = _tainted_conversation_ids(failed_keys)
+        # A failure that no conversation can be blamed for could be hiding messages of any of them
+        if any(cid is UNKNOWN_KEY or not cid for cid in tainted | unreadable):
             err = _UNKNOWN_KEY_ERROR
             failures.append(err)
-            return IngestOutcome(success=False, failures=failures, error=err)
+            return RefreshOutcome(success=False, failures=failures, error=err)
 
-        all_norm_messages = _normalize_replychains(latest_replychains, failures)
-        tainted = _tainted_conversation_ids(failed_keys)
         if tainted:
             all_norm_messages = [m for m in all_norm_messages if m.get("conversation_id") not in tainted]
 
@@ -357,12 +361,14 @@ def ingest_cache(
                 failures=failures,
             )
 
-        archive.record_sync(channel="teams", source="cache", status="ok")
-        return IngestOutcome(success=True, failures=failures)
+        read = {c["id"] for c in normalised_conversations} | {m["conversation_id"] for m in all_norm_messages}
+        stale = {str(cid) for cid in tainted | unreadable}
+        archive.record_cache_read("teams", read, stale)
+        return RefreshOutcome(success=True, failures=failures, stale_conversations=stale)
 
     except Exception as e:  # noqa: BLE001
         err = f"Failed to parse the Teams snapshot: {e}"
         failures.append(err)
-        return IngestOutcome(success=False, failures=failures, error=err)
+        return RefreshOutcome(success=False, failures=failures, error=err)
     finally:
         remove_snapshot_dir(cache_dir, failures)

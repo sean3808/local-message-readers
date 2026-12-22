@@ -172,7 +172,6 @@ def execute_archive_query(
     exclude_conversations: Collection[str] = (),
     exclude_official: bool = False,
     include_official_ids: Collection[str] | None = None,
-    omit_conversations: Collection[str] = (),
     include_conversation_ids: Collection[str] | None = None,
     incremental_recent: bool = False,
     format_time: Callable[[float], str] | None = None,
@@ -186,7 +185,6 @@ def execute_archive_query(
             limit=args.limit,
             exclude_official=exclude_official,
             include_official_ids=include_official_ids,
-            omit_conversations=omit_conversations,
             include_conversation_ids=include_conversation_ids,
         )
         return {"conversations": convs}
@@ -234,7 +232,6 @@ def execute_archive_query(
             end=args.end,
             exclude_official=exclude_official,
             include_official_ids=include_official_ids,
-            omit_conversations=omit_conversations,
             include_conversation_ids=include_conversation_ids,
         )
         out_messages = []
@@ -266,7 +263,6 @@ def execute_archive_query(
             exclude_conversations=exclude_conversations,
             exclude_official=exclude_official,
             include_official_ids=include_official_ids,
-            omit_conversations=omit_conversations,
             include_conversation_ids=include_conversation_ids,
             incremental=incremental_recent,
         )

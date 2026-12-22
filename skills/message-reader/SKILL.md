@@ -29,12 +29,22 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 3. **Write output to a file**: redirect results into `<repo>/fixtures/local/` (excluded by that repo's `.gitignore`), then read back the fields the answer needs plus every top-level status field: `refresh`, `backup`, `failures`, `truncated`, `conversation` and `alternatives` whenever they are present. When called from another project, still write into `<repo>/fixtures/local/`, never into the calling project. Done when: conversation content appears only in this folder and in the reply to the user.
 4. **Report and completeness**: attach the time and the speaker to every conclusion (`sender`; `is_self` marks the user's own messages; in groups identify members by `sender`).
    - A non-empty `failures` means some data could not be read and the result is incomplete: tell the user which items failed.
-   - A `failures` entry "Temporary snapshot could not be deleted" is the exception: it takes nothing away from the data (LINE `refresh.status` stays `ok`), but a copy of the chat data is still at that path. Tell the user the path; a refresh an hour or more later deletes it.
+   - A `failures` entry "Temporary snapshot could not be deleted" is the exception: it takes nothing away from the data (`refresh.status` stays `ok`), but a copy of the chat data is still at that path. Tell the user the path; a refresh an hour or more later deletes it.
+   - `refresh.status` is `partial` (Teams, LINE): follow "Partial refresh" below.
    - `refresh.leftover_snapshots` (Teams, LINE) reports copies left by earlier interrupted runs. `removed` needs no action; tell the user the paths in `not_removed`, which the next refresh tries again.
    - Teams `alternatives`, and a refresh that was skipped or failed, are always part of the report (see "Same-name conversations" and "Freshness").
    - `recent`, `messages`, and `search` report `truncated` when matching rows remain. For LINE `recent`, continue as described under LINE. For other queries, `--limit` keeps the newest results, returned oldest to newest. Raise `--limit` and read again, or split `messages` / `search` by `--start` / `--end`. The `recent` response also reports `excluded_messages`, which counts rows excluded by the channel's conversation settings before applying the limit.
    - Done when: `failures` holds nothing but undeleted-snapshot entries and `truncated` is false.
-5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete, keep the last message's exact `time` for the next `--since`. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
+5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete (`refresh.status` is `ok`), keep the last message's exact `time` for the next `--since`. After a `partial` or `failed` refresh keep the previous `--since` instead. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
+
+## Partial refresh (Teams, LINE)
+
+`refresh.status` is `partial` when some conversations could not be read completely. `refresh.stale_conversations` lists them as `[{id, name, last_synced_at}]`; their archived messages are still in the output, and newer ones may be missing.
+
+- Name every stale conversation in the reply with the time its data reaches: `last_synced_at`, or "unknown" when it is `null`. Never report such a conversation as having no new messages.
+- Conversations not listed were updated by this refresh. `refresh.current_up_to` is older because it is the last time every conversation was read completely; do not apply it to them.
+- Keep the previous `--since`. Messages recovered later can be older than the last one returned, so moving `--since` forward skips them for good. The next `recent` repeats messages already seen; deduplicate by `(conversation_id, id)`.
+- Follow-up queries with `--no-refresh` do not repeat the list: carry it over from the query that refreshed.
 
 ## WeChat
 
@@ -50,16 +60,17 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **Freshness**, check on every query:
 
-- `refresh.current_up_to` is the time of the last successful cache sync (not the time of the last message). Always state it in the reply (when it is `null`, follow the `null` rule below).
+- `refresh.current_up_to` is the last time every conversation in the cache was read completely (not the time of the last message). Always state it in the reply (when it is `null`, follow the `null` rule below).
 - `refresh.status`, with `refresh.reason` on every skip:
   - `ok`: synced just now.
+  - `partial`: synced just now except for the conversations in `refresh.stale_conversations`; see "Partial refresh".
   - `skipped` and you passed `--no-refresh`: report "data only reaches `refresh.current_up_to`".
   - `skipped` and you did not pass `--no-refresh`: the throttle skipped it, because the last clean refresh (it succeeded and reported no `failures`) of the same Teams profile is younger than `refresh_min_interval_seconds` (120 when the key is not set). The Teams cache has not been merged since `current_up_to`, so messages sent after it may be missing (an imported official export can still cover part of that time; judge coverage from the messages returned); when the user asks about a time later than `current_up_to`, or wants the very latest messages, rerun with `--refresh`.
   - `failed`: the reason is in `refresh.error`; report "data only reaches `refresh.current_up_to`".
   - `--refresh` forces a refresh; `--refresh` and `--no-refresh` go before or after the subcommand, and passing both is a usage error.
 - `refresh.current_up_to` is `null` = the cache was never synced successfully, the reason is in `refresh.current_up_to_reason`; report "the data cut-off time is unknown" and do not substitute another time.
 - `backup.stale` is true (no successful backup for more than 8 days, or never): tell the user "the backup is stale" and attach `backup.last_success`.
-- If a conversation's `last_seen_in_cache` in `conversations` is far earlier than `current_up_to`, this conversation was not covered by recent cache updates and its latest messages may be incomplete; say so in the report.
+- If a conversation's `last_seen_in_cache` in `conversations` is far earlier than `current_up_to`, this conversation was not covered by recent cache updates and its latest messages may be incomplete; say so in the report. The field only says the cache listed the conversation, so a recent value does not clear one named in `refresh.stale_conversations`.
 
 **Same-name conversations**:
 
@@ -79,12 +90,12 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **How it works**: `line-reader` reads LINE Desktop's encrypted local `.edb` database (plus WAL/SHM) into the same cumulative `archive.db` (`channel="line"`, `source="local"`), and caches the database key encrypted with Windows DPAPI in `line-key-cache.bin` next to the archive. Once cached, LINE Desktop does not need to be running; if the key stops working, `line-reader` rescans LINE's running process memory once.
 
-**Freshness & refresh**: LINE uses the Teams throttle settings and also reports `refresh.status: "partial"` when some rows could not be read. A partial refresh retains the last successful `refresh.current_up_to`. For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. Start a new `recent` read with `--refresh` before paging through the archive.
+**Freshness & refresh**: LINE uses the Teams throttle settings and `refresh` fields; for `partial` see "Partial refresh". For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. Start a new `recent` read with `--refresh` before paging through the archive.
 
 **Conversations, threads & official accounts**:
 - 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat discussion threads do not appear in `conversations`, and their replies are attached to the parent OpenChat room with `thread_id` (present on thread replies, absent on main-timeline messages).
 - Official accounts are archived normally and excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` in `settings.toml`. You can still read an official account directly via `line-reader messages <name or id>` without adding it to the allow list.
-- Pass `--folder <name>` to `conversations`, `search`, or `recent` to limit output to one LINE Desktop custom chat folder (folder membership overrides the official-account exclusion rule, and the response includes `"folder": {"name": ..., "conversations": ..., "in_archive": ...}`; `conversations` counts the folder's members, `in_archive` counts those the Archive holds and this run can read, before `line_exclude_conversations` and `--limit` are applied; members LINE Desktop never synced locally cannot be read). Unknown folder names fail with the list of available user folders. `messages <conversation>` is unchanged.
+- Pass `--folder <name>` to `conversations`, `search`, or `recent` to limit output to one LINE Desktop custom chat folder (folder membership overrides the official-account exclusion rule, and the response includes `"folder": {"name": ..., "conversations": ..., "in_archive": ...}`; `conversations` counts the folder's members, `in_archive` counts those the Archive holds, before `line_exclude_conversations` and `--limit` are applied; members LINE Desktop never synced locally cannot be read). Unknown folder names fail with the list of available user folders. `messages <conversation>` is unchanged.
 - `line_exclude_conversations` excludes noisy conversations from `recent` before `--limit` is applied (`excluded_messages` is always emitted, and works alongside `--folder`).
 - An ambiguous LINE conversation name returns an error with candidate IDs and times in `alternatives`. Select the intended conversation by ID.
 - LINE `recent` keeps the oldest messages strictly after the cursor and may exceed `--limit` to include all messages tied at the page boundary. Continue with the last `time` unchanged. After a partial or failed refresh, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. For messages added later with send times at or before the cursor, restart from an earlier time. Media/file `download` is not supported for LINE.

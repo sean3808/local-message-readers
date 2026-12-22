@@ -255,16 +255,15 @@ def test_execute_archive_query_covers_all_subcommands(tmp_path: Path) -> None:
         assert conv is not None
         return conv, [{"id": "conv_alt", "last_time": "2026-11-09T09:00:00+08:00"}]
 
-    # conversations with official filtering + omit_conversations
+    # conversations with official filtering
     convs_out = execute_archive_query(
         parser.parse_args(["conversations", "--limit", "10"]),
         archive,
         channel="demo",
         resolve_conversation=_resolve,
         exclude_official=True,
-        omit_conversations={"conv_b"},
     )
-    assert [c["id"] for c in convs_out["conversations"]] == ["conv_a"]
+    assert [c["id"] for c in convs_out["conversations"]] == ["conv_b", "conv_a"]
 
     # messages with alternatives and thread_id
     msgs_out = execute_archive_query(

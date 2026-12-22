@@ -4,6 +4,11 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Fixes
+
+- **A Teams or LINE refresh that could not read a conversation completely now says which one, and still returns what the Archive holds.** `refresh.status` is `partial` when a conversation was skipped or a message in it could not be read, and the new `refresh.stale_conversations` lists `[{id, name, last_synced_at}]`, where `last_synced_at` is the last time that conversation was read completely (`null` when unknown, which includes every conversation until its first complete read by this version). `refresh.current_up_to` keeps its previous value. Before, Teams reported `ok` and moved `current_up_to` forward, so the skipped conversation looked up to date. LINE reported `partial` but hid the conversation from `conversations`, `search` and `recent`, and `messages <conversation>` failed; those commands now return its archived messages, and it counts in `folder.in_archive`. After a partial refresh keep the previous `--since` (#20).
+- **A Teams problem that loses no message does not make the refresh partial.** A degraded field, a version conflict or an undeletable snapshot copy stays in `failures` with status `ok`. A Teams message failure that cannot be tied to a conversation now fails the whole refresh, as an unidentifiable record already did (#20).
+
 ## [0.4.4] - 2026-12-22
 
 ### Fixes
