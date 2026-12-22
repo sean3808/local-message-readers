@@ -95,6 +95,27 @@ def test_refresh_ingests_messages(tmp_path: Path) -> None:
     assert arc.get_data_current_up_to("teams") is not None
 
 
+def test_one_refresh_opens_the_snapshot_once(tmp_path: Path) -> None:
+    """Each open reads the whole LevelDB, so both stores are read from one (#11)."""
+    arc = Archive(db_path=tmp_path / "arc.db")
+    wrapped = _fake_wrapped(with_replychains=True)
+    with patch("readers.teams.snapshot.WrappedIndexDB", wrapped):
+        outcome = ingest_cache(arc, _profile(tmp_path))
+
+    assert outcome.success, outcome
+    assert wrapped.call_count == 1
+
+
+def test_a_snapshot_that_cannot_be_opened_fails_the_refresh(tmp_path: Path) -> None:
+    arc = Archive(db_path=tmp_path / "arc.db")
+    with patch("readers.teams.snapshot.WrappedIndexDB", side_effect=ValueError("fictional open error")):
+        outcome = ingest_cache(arc, _profile(tmp_path))
+
+    assert not outcome.success
+    assert outcome.error == "Failed to parse the Teams snapshot: fictional open error"
+    assert outcome.failures == [outcome.error]
+
+
 def test_missing_replychains_fails_refresh_but_keeps_conversations(tmp_path: Path) -> None:
     arc = Archive(db_path=tmp_path / "arc.db")
     arc.record_sync("teams", source="cache", status="ok", sync_time="2026-01-01T00:00:00+08:00")

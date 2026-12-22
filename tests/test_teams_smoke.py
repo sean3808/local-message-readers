@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from ccl_chromium_reader.ccl_chromium_indexeddb import WrappedIndexDB
 from conftest import real_smoke_settings, settings_args
 
 from readers.teams import (
@@ -93,7 +94,8 @@ def _get_latest_conversations(profile_path: Path) -> dict[str, dict[str, Any]]:
     try:
         tmp_leveldb = Path(tmp_dir) / "leveldb"
         shutil.copytree(leveldb_src, tmp_leveldb)
-        records = load_latest_conversation_records(tmp_leveldb, None)
+        with WrappedIndexDB(tmp_leveldb, None) as db:
+            records = load_latest_conversation_records(db)
         return {k: r.value for k, r in records.items() if isinstance(r.value, dict)}
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

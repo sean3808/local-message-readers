@@ -129,57 +129,53 @@ def _load_latest_store_records(
 
 
 def _load_latest_records(
-    leveldb_dir: Path,
-    blob_dir: Path | None,
+    db: WrappedIndexDB,
     db_marker: str,
     store_name: str,
     required: bool,
     failures: list[str] | None = None,
     failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
-    """Read the given store from the already-copied IndexedDB snapshot and return {key: latest record} (the one with the largest ldb_seq_no wins).
+    """Read the given store from the opened IndexedDB snapshot and return {key: latest record} (the one with the largest ldb_seq_no wins).
 
     With required=False, a missing database or store returns an empty dict; otherwise SnapshotError is raised.
     """
-    with WrappedIndexDB(leveldb_dir, blob_dir) as db:
-        db_id = next((i for i in db.database_ids if f":{db_marker}:" in i.name), None)
-        if not db_id:
-            if required:
-                raise SnapshotError(f"{db_marker} database not found in IndexedDB")
-            return {}
+    db_id = next((i for i in db.database_ids if f":{db_marker}:" in i.name), None)
+    if not db_id:
+        if required:
+            raise SnapshotError(f"{db_marker} database not found in IndexedDB")
+        return {}
 
-        target_db = db[db_id]
-        if store_name not in target_db:
-            if required:
-                raise SnapshotError(f"{store_name} store not found in the {db_marker} database")
-            return {}
+    target_db = db[db_id]
+    if store_name not in target_db:
+        if required:
+            raise SnapshotError(f"{store_name} store not found in the {db_marker} database")
+        return {}
 
-        store = target_db.get_object_store_by_name(store_name)
-        return _load_latest_store_records(store, store_name, failures=failures, failed_keys=failed_keys)
+    store = target_db.get_object_store_by_name(store_name)
+    return _load_latest_store_records(store, store_name, failures=failures, failed_keys=failed_keys)
 
 
 def load_latest_conversation_records(
-    leveldb_dir: Path,
-    blob_dir: Path | None,
+    db: WrappedIndexDB,
     failures: list[str] | None = None,
     failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
     """Read the snapshot's conversations store; raises SnapshotError if the database or store is missing."""
     return _load_latest_records(
-        leveldb_dir, blob_dir, "conversation-manager", "conversations", required=True,
+        db, "conversation-manager", "conversations", required=True,
         failures=failures, failed_keys=failed_keys,
     )
 
 
 def load_latest_replychain_records(
-    leveldb_dir: Path,
-    blob_dir: Path | None,
+    db: WrappedIndexDB,
     failures: list[str] | None = None,
     failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
     """Read the snapshot's replychains store; raises SnapshotError if the database or store is missing."""
     return _load_latest_records(
-        leveldb_dir, blob_dir, "replychain-manager", "replychains", required=True,
+        db, "replychain-manager", "replychains", required=True,
         failures=failures, failed_keys=failed_keys,
     )
 
@@ -273,7 +269,8 @@ def read_cache_messages(profile_dir: Path, failures: list[str]) -> list[dict[str
     temp_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
     try:
         leveldb, blob = _copy_cache_snapshot(profile_dir, temp_dir)
-        records = load_latest_replychain_records(leveldb, blob, failures, failed_keys)
+        with WrappedIndexDB(leveldb, blob) as db:
+            records = load_latest_replychain_records(db, failures, failed_keys)
         messages = _normalize_replychains(records, failures, report_degraded=False)
     finally:
         remove_snapshot_dir(temp_dir, failures)
@@ -299,66 +296,68 @@ def ingest_cache(
             failures.append(err)
             return RefreshOutcome(success=False, failures=failures, error=err)
 
-        # 1. Import conversations
-        failed_conversation_keys: set[Any] = set()
-        try:
-            latest_conv_records = load_latest_conversation_records(
-                temp_leveldb, temp_blob, failures=failures, failed_keys=failed_conversation_keys
-            )
-        except Exception as e:  # noqa: BLE001
-            err = f"Failed to parse the Teams snapshot: {e}"
-            failures.append(err)
-            return RefreshOutcome(success=False, failures=failures, error=err)
-
-        normalised_conversations = []
-        observed_ms = time.time() * 1000.0
-        for k, r in latest_conv_records.items():
-            seq = getattr(r, "ldb_seq_no", "unknown")
+        # Each open reads the whole LevelDB, so both stores are read from this one
+        with WrappedIndexDB(temp_leveldb, temp_blob) as db:
+            # 1. Import conversations
+            failed_conversation_keys: set[Any] = set()
             try:
-                c = r.value
-                cid = str(c.get("id") or k)
-                name = derive_conversation_name(c, cid)
-                is_grp = derive_is_group(c)
-                unread = derive_unread(c)
-                last_msg_time = c.get("lastMessageTimeUtc")
-                if isinstance(last_msg_time, (int, float)) and last_msg_time > 0:
-                    last_time = _iso_from_ms(float(last_msg_time))
-                    last_ts = float(last_msg_time) / 1000.0
-                else:
-                    last_time = ""
-                    last_ts = 0
-
-                normalised_conversations.append({
-                    "id": cid,
-                    "name": name,
-                    "is_group": is_grp,
-                    "unread": unread,
-                    "last_time": last_time,
-                    "last_timestamp": last_ts,
-                    # Cached conversation records have no millisecond version comparable across sources: use the observation time as the version so every cache refresh is the latest
-                    "version": observed_ms,
-                    "member_mris": derive_member_mris(c),
-                })
+                latest_conv_records = load_latest_conversation_records(
+                    db, failures=failures, failed_keys=failed_conversation_keys
+                )
             except Exception as e:  # noqa: BLE001
-                failures.append(f"Could not parse record: store='conversations', key='{k}', seq={seq}: {e}")
-                failed_conversation_keys.add(k)
+                err = f"Failed to parse the Teams snapshot: {e}"
+                failures.append(err)
+                return RefreshOutcome(success=False, failures=failures, error=err)
 
-        archive.ingest_conversations(
-            channel="teams",
-            conversations=normalised_conversations,
-            source="cache",
-        )
+            normalised_conversations = []
+            observed_ms = time.time() * 1000.0
+            for k, r in latest_conv_records.items():
+                seq = getattr(r, "ldb_seq_no", "unknown")
+                try:
+                    c = r.value
+                    cid = str(c.get("id") or k)
+                    name = derive_conversation_name(c, cid)
+                    is_grp = derive_is_group(c)
+                    unread = derive_unread(c)
+                    last_msg_time = c.get("lastMessageTimeUtc")
+                    if isinstance(last_msg_time, (int, float)) and last_msg_time > 0:
+                        last_time = _iso_from_ms(float(last_msg_time))
+                        last_ts = float(last_msg_time) / 1000.0
+                    else:
+                        last_time = ""
+                        last_ts = 0
 
-        # 2. Import messages: missing or unreadable replychains = refresh failure (already imported conversations are kept)
-        failed_keys: set[Any] = set()
-        try:
-            latest_replychains = load_latest_replychain_records(
-                temp_leveldb, temp_blob, failures=failures, failed_keys=failed_keys
+                    normalised_conversations.append({
+                        "id": cid,
+                        "name": name,
+                        "is_group": is_grp,
+                        "unread": unread,
+                        "last_time": last_time,
+                        "last_timestamp": last_ts,
+                        # Cached conversation records have no millisecond version comparable across sources: use the observation time as the version so every cache refresh is the latest
+                        "version": observed_ms,
+                        "member_mris": derive_member_mris(c),
+                    })
+                except Exception as e:  # noqa: BLE001
+                    failures.append(f"Could not parse record: store='conversations', key='{k}', seq={seq}: {e}")
+                    failed_conversation_keys.add(k)
+
+            archive.ingest_conversations(
+                channel="teams",
+                conversations=normalised_conversations,
+                source="cache",
             )
-        except Exception as e:  # noqa: BLE001
-            err = f"Failed to parse the Teams replychains snapshot: {e}"
-            failures.append(err)
-            return RefreshOutcome(success=False, failures=failures, error=err)
+
+            # 2. Import messages: missing or unreadable replychains = refresh failure (already imported conversations are kept)
+            failed_keys: set[Any] = set()
+            try:
+                latest_replychains = load_latest_replychain_records(
+                    db, failures=failures, failed_keys=failed_keys
+                )
+            except Exception as e:  # noqa: BLE001
+                err = f"Failed to parse the Teams replychains snapshot: {e}"
+                failures.append(err)
+                return RefreshOutcome(success=False, failures=failures, error=err)
 
         unreadable: set[Any] = set()
         all_norm_messages = _normalize_replychains(latest_replychains, failures, unreadable=unreadable)

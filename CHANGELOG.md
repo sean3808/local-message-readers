@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Fixes
+
+- **A Teams refresh is faster.** It opened its copy of the Teams cache twice, once for conversations and once for messages, and each open read the whole database. It now opens the copy once for both (#11).
+
 ## [0.5.0] - 2026-12-22
 
 ### New

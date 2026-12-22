@@ -1,6 +1,7 @@
 import hashlib
 import sqlite3
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -147,11 +148,18 @@ def test_failed_newer_version_marks_key_even_when_older_version_loads():
     assert ("c", "chain") in failed_keys  # ...so the key must be reported as failed
 
 
+@pytest.fixture
+def opened_database(monkeypatch) -> None:
+    """The loader is replaced, so what is opened for it holds nothing."""
+    monkeypatch.setattr("readers.teams.snapshot.WrappedIndexDB", MagicMock())
+
+
+@pytest.mark.usefixtures("opened_database")
 def test_read_cache_drops_conversations_with_failed_records(tmp_path, monkeypatch):
     leveldb = tmp_path / "IndexedDB" / "https_teams.live.com_0.indexeddb.leveldb"
     leveldb.mkdir(parents=True)
 
-    def fake_load(_leveldb, _blob, failures, failed_keys):
+    def fake_load(_db, failures, failed_keys):
         failures.append("bad record")
         failed_keys.add(("stale", "chain"))
         return {}
@@ -166,13 +174,14 @@ def test_read_cache_drops_conversations_with_failed_records(tmp_path, monkeypatc
     assert failures == ["bad record"]
 
 
+@pytest.mark.usefixtures("opened_database")
 def test_read_cache_refuses_failures_with_unknown_key(tmp_path, monkeypatch):
     from readers.teams.snapshot import UNKNOWN_KEY
 
     leveldb = tmp_path / "IndexedDB" / "https_teams.live.com_0.indexeddb.leveldb"
     leveldb.mkdir(parents=True)
 
-    def fake_load(_leveldb, _blob, failures, failed_keys):
+    def fake_load(_db, failures, failed_keys):
         failures.append("unreadable key")
         failed_keys.add(UNKNOWN_KEY)
         return {}
@@ -187,6 +196,7 @@ def test_repair_cache_reports_missing_profile(tmp_path):
         read_cache_messages(tmp_path / "missing", [])
 
 
+@pytest.mark.usefixtures("opened_database")
 def test_repair_cache_reports_invalid_message(tmp_path, monkeypatch):
     leveldb = tmp_path / "IndexedDB" / "https_teams.live.com_0.indexeddb.leveldb"
     leveldb.mkdir(parents=True)
