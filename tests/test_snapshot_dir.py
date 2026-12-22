@@ -14,6 +14,7 @@ from conftest import settings_args
 from readers.archive import Archive
 from readers.refresh import RefreshOutcome, run_refresh
 from readers.snapshot_dir import LEFTOVER_MIN_AGE_SECONDS, remove_snapshot_dir, sweep_leftovers
+from readers.teams.cli import main as teams_main
 from readers.teams.snapshot import SnapshotError, ingest_cache, read_cache_messages
 
 PREFIX = "teams-reader-"
@@ -68,7 +69,8 @@ def test_sweep_leaves_a_directory_in_use_whole():
 
 
 def test_sweep_finishes_a_leftover_that_was_only_partly_deleted():
-    _snapshot(PREFIX + "partial.leftover", age=OLD)
+    # Deleting part of a directory renews its mtime, so its age says nothing
+    _snapshot(PREFIX + "partial.leftover", age=0)
     assert sweep_leftovers(PREFIX).removed == 1
     assert not list(Path(tempfile.gettempdir()).glob(PREFIX + "*"))
 
@@ -167,6 +169,32 @@ def test_ingest_cache_reports_a_locked_copy_when_copying_failed(tmp_path, held_f
     assert not outcome.success
     assert outcome.error == "Failed to copy the Teams snapshot"
     assert len(outcome.failures) == 2 and "could not be deleted" in outcome.failures[1]
+
+
+def test_ingest_cache_reports_a_locked_copy_when_conversations_cannot_be_read(tmp_path, held_files):
+    loader = _hold(held_files, error=ValueError("fictional parse error"))
+    with patch("readers.teams.snapshot.load_latest_conversation_records", loader):
+        outcome = ingest_cache(Archive(db_path=tmp_path / "a.db"), _profile(tmp_path))
+    assert held_files and not outcome.success
+    assert "fictional parse error" in outcome.error
+    assert len(outcome.failures) == 2 and "could not be deleted" in outcome.failures[1]
+
+
+@pytest.mark.parametrize(("command", "loader"), [
+    ("conversations", "load_latest_conversation_records"),
+    ("repair-fffd", "load_latest_replychain_records"),
+])
+def test_command_error_names_a_locked_copy(tmp_path, held_files, capsys, command, loader):
+    archive_path = tmp_path / "a.db"
+    Archive(db_path=archive_path)
+    with patch(f"readers.teams.snapshot.{loader}", _hold(held_files, error=SnapshotError("fictional read error"))):
+        code = teams_main([
+            *settings_args(tmp_path), "--archive-path", str(archive_path),
+            "--profile-dir", str(_profile(tmp_path)), command,
+        ])
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert code == 1 and held_files
+    assert "fictional read error" in error and error.count("could not be deleted") == 1
 
 
 def _refresh(archive, **kwargs):

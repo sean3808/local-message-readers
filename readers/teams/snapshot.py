@@ -287,7 +287,8 @@ def ingest_cache(
             )
         except Exception as e:  # noqa: BLE001
             err = f"Failed to parse the Teams snapshot: {e}"
-            return IngestOutcome(success=False, failures=[err], error=err)
+            failures.append(err)
+            return IngestOutcome(success=False, failures=failures, error=err)
 
         normalised_conversations = []
         observed_ms = time.time() * 1000.0

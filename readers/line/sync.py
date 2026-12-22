@@ -77,13 +77,13 @@ def refresh_line(
             source_failed = True
     clock = _now if now is None else now
     unavailable_conversations: set[str] = set()
+    cleanup_failures: list[str] = []
 
     def _do_refresh() -> RefreshOutcome:
         nonlocal source_failed
         if initial_error is not None:
             return RefreshOutcome(success=False, failures=[initial_error], error=initial_error)
         assert resolved_db_path is not None
-        cleanup_failures: list[str] = []
         try:
             outcome = ingest_line(archive, resolved_db_path, cleanup_failures)
         except Exception as exc:  # noqa: BLE001 - treat source and merge errors as failed refreshes
@@ -105,7 +105,8 @@ def refresh_line(
         channel_label=CHANNEL_LABEL,
         snapshot_prefix=TEMP_PREFIX,
     )
-    if status["status"] == "ok" and failures:
+    # "partial" means unread rows; an undeletable copy is reported in failures but the data is complete
+    if status["status"] == "ok" and len(failures) > len(cleanup_failures):
         status["status"] = "partial"
     if source_failed:
         raise LineRefreshError(status, failures)

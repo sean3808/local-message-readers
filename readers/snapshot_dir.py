@@ -10,7 +10,6 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,12 +41,13 @@ def remove_snapshot_dir(path: str | Path, failures: list[str]) -> None:
         failures.append(f"Temporary snapshot could not be deleted: {path}")
 
 
-def sweep_leftovers(prefix: str, *, now: Callable[[], float] = time.time) -> LeftoverReport:
+def sweep_leftovers(prefix: str) -> LeftoverReport:
     """Delete snapshot directories that earlier runs with this prefix left in the temp folder.
 
     Only real directories older than LEFTOVER_MIN_AGE_SECONDS are candidates. Each is renamed before it is
     deleted: Windows refuses to rename a directory while a file in it is open, so a directory that is still
-    in use stays whole instead of losing part of its files.
+    in use stays whole instead of losing part of its files. One that already has the new name was given up by
+    its run, and a partial deletion renews its mtime, so it is a candidate at any age.
     """
     report = LeftoverReport()
     try:
@@ -58,10 +58,10 @@ def sweep_leftovers(prefix: str, *, now: Callable[[], float] = time.time) -> Lef
         try:
             if path.is_symlink() or path.is_junction() or not path.is_dir():
                 continue
-            if now() - path.stat().st_mtime < LEFTOVER_MIN_AGE_SECONDS:
-                continue
             claimed = path
             if not path.name.endswith(_CLAIMED_SUFFIX):
+                if time.time() - path.stat().st_mtime < LEFTOVER_MIN_AGE_SECONDS:
+                    continue
                 claimed = path.rename(path.with_name(path.name + _CLAIMED_SUFFIX))
         except FileNotFoundError:
             continue  # another run swept it first

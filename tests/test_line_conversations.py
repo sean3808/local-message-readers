@@ -343,7 +343,7 @@ def test_undeletable_snapshot_keeps_the_refreshed_data_and_is_reported(tmp_path,
     out = json.loads(capsys.readouterr().out)
     assert held
     assert out["conversations"]
-    assert out["refresh"]["status"] == "partial"
+    assert out["refresh"]["status"] == "ok"  # the data is complete, so the caller may advance its cursor
     assert out["refresh"]["current_up_to"] is not None
     assert len(out["failures"]) == 1 and "could not be deleted" in out["failures"][0]
 
