@@ -296,7 +296,8 @@ def _resolve_row_reference(
     name = _reference_name(packed_info)
     if name is None:
         return None
-    conversation_dir = hashlib.md5(conversation_id.encode("utf-8")).hexdigest()
+    # WeChat names a conversation's attachment folder with the MD5 of its id: this locates files and protects nothing
+    conversation_dir = hashlib.md5(conversation_id.encode("utf-8"), usedforsecurity=False).hexdigest()
     month = datetime.fromtimestamp(create_ts).strftime("%Y-%m")
 
     found: list[tuple[str, str, str, bytes]] = []
