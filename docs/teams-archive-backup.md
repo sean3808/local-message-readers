@@ -1,6 +1,6 @@
 # Weekly Teams Refresh and Encrypted Backup of Teams and WeChat
 
-This document describes the weekly refresh of the Teams archive database, and the 7-Zip AES-256 encrypted backup of the raw Teams and WeChat data: setup, restore procedure and status codes (corresponds to issues #17 and #30 from the private era, and ADR-0006).
+This document describes the weekly refresh of the Teams archive database, and the 7-Zip AES-256 encrypted backup of the raw Teams and WeChat data: setup, restore procedure and status codes (ADR-0006).
 
 In this document `<repo>` is the folder where you cloned this repository.
 
@@ -9,7 +9,7 @@ In this document `<repo>` is the folder where you cloned this repository.
 ## 1. Architecture and how it works
 
 - **Cumulative Archive**: the local Teams cache is a rolling cache, and historical messages are purged over time. This project accumulates Teams and LINE messages in a shared local SQLite file (by default `%LOCALAPPDATA%\local-message-readers\archive.db`). LINE history is preserved through this shared archive; the raw LINE `.edb` database is not included in the weekly backup.
-- **Weekly Refresh**: the CLI of `readers.teams` runs `conversations --limit 1`, which triggers an incremental sync from the cache into the archive database.
+- **Weekly Refresh**: the CLI of `readers.teams` runs `conversations --limit 1 --refresh`, which forces an incremental sync from the cache into the archive database.
 - **Consistent Copy**: a copy is made with a read-only SQLite URI (`file:...?mode=ro`) and `Connection.backup()`. This writes the WAL content completely into one standalone `archive.db`, then switches to `DELETE` journal mode and runs `PRAGMA integrity_check`.
 - **WeChat raw data**: finds the single account under `%USERPROFILE%\Documents\xwechat_files` that contains `db_storage`, and collects `db_storage`, plus `msg`, `config`, `business` and `resource` when they exist, plus `%USERPROFILE%\.wechat-cli\all_keys.json`; `cache`, `temp` and `apm_record` are not included. `wechat.folders` in the result lists the folders collected this time. Every `*.db` file under `db_storage` is read with Win32 shared reads (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) alongside its paired `-wal` file and merged over opaque 4096-byte encrypted pages (without decrypting) into a WAL-consistent standalone `.db` snapshot, reading the `-wal` file both before and after the main file and retrying that database pair up to 3 times if either file's `(size, mtime_ns, ino)` or the WAL contents change mid-read; `-wal` and `-shm` sidecar files are omitted from the backup. Non-database files in `db_storage` and the other folders remain best-effort copies whose sizes and modification times are compared before and after copying, retried once if they changed. If the account or `db_storage` is missing, there are several accounts, the key is missing, any database fails WAL snapshot validation or keeps changing past retries, or copying fails, only Teams is backed up.
 - **Encrypted Backup**: 7-Zip packs the data with AES-256 encryption (including file-name hiding, `-mhe=on`) into the backup folder (the destination must be specified).
@@ -134,7 +134,7 @@ The program's `7z t` verification uses the password it read from Credential Mana
 ## 5. Known limitations
 
 - **"In the OneDrive folder" does not mean "uploaded to the cloud"**: the program only confirms that the new backup was written to the local OneDrive folder and passed verification; if OneDrive sync is paused, signed out or out of space, the backup is still reported as successful. Occasionally check in the OneDrive web app that the folder holds recent files.
-- **Staleness warnings depend on queries**: when the schedule fails, the result is in `backup-log.jsonl` and in the "Last Run Result" of Task Scheduler. In addition, every `teams-reader` query carries a `backup` object with the time of the last successful backup; when it is older than 8 days or there was never a success, `stale` is true and the agent reports it to the user (issue #21 from the private era). If Teams is not queried for several weeks, this warning is not seen.
+- **Staleness warnings depend on queries**: when the schedule fails, the result is in `backup-log.jsonl` and in the "Last Run Result" of Task Scheduler. In addition, every `teams-reader` query carries a `backup` object with the time of the last successful backup; when it is older than 8 days or there was never a success, `stale` is true and the agent reports it to the user. If Teams is not queried for several weeks, this warning is not seen.
 - **Old backups are not re-verified**: only the new backup goes through `7z t`; pruning deletes the oldest by the time in the file name. If the archive content itself is wrong (for example a large amount of history was deleted by mistake), 8 consecutive weeks of backups carry the wrong content, and the earliest good one is pruned.
 - **Leftover `.partial` files**: if the machine shuts down or logs off during encryption, the folder may keep `teams-archive-*.<random>.partial`. Such a file is not a backup and is not pruned; it can be deleted by hand.
 

@@ -17,6 +17,8 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### Fixes
 
 - **A Teams refresh is faster.** It opened its copy of the Teams cache twice, once for conversations and once for messages, and each open read the whole database. It now opens the copy once for both (#11).
+- **The `message-reader` skill's description is valid YAML and says when to use the skill.** It contained an unquoted colon, so an agent with a strict loader could miss the description and never choose the skill (#82).
+- **The `message-reader` skill allows 10 minutes for a Teams or LINE refresh.** It said at least 5, and the slowest measured refresh took about that long, so an agent could cut it off (#82).
 
 ### Internal
 
