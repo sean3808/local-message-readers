@@ -76,6 +76,9 @@ def test_cli_outputs_archived_attachment(tmp_path, command):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     message = json.loads(proc.stdout)['messages'][0]
     assert message['files'] == ['x']
+    # Unknown until teams-reader reads mentions (#67)
+    assert message['mentions_me'] is None
+    assert message['mentions_all'] is None
     assert message['attachments'] == [{'name': 'x', 'url': 'https://1drv.ms/x'}]
 
 
@@ -142,5 +145,5 @@ def test_v1_read_only_rejected_then_normal_open_migrates(tmp_path):
         Archive.open_read_only(path)
     Archive(path)
     with sqlite3.connect(path) as conn:
-        assert conn.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == 3
     Archive.open_read_only(path)

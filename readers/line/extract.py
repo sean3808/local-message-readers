@@ -241,6 +241,32 @@ def build_quote(original: dict[str, Any] | None, own_id: str | None) -> dict[str
     }
 
 
+def _read_mentions(raw_metadata: str | None, own_id: str | None) -> tuple[bool | None, bool | None]:
+    """Whether a message mentions the user, and everyone, from its MENTION metadata (JSON inside the JSON metadata).
+
+    An entry for everyone has `A` = "1" and no member id; an entry for a person has the member id in `M`.
+    Raises ValueError when the data does not have that shape.
+    """
+    metadata = _parse_metadata(raw_metadata)
+    if "MENTION" not in metadata:
+        return False, False
+    entries = _parse_metadata(metadata["MENTION"]).get("MENTIONEES")
+    if not isinstance(entries, list):
+        raise ValueError("MENTIONEES is not a list")
+    everyone = False
+    member_ids: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("A") == "1":
+            everyone = True
+        elif isinstance(entry, dict) and isinstance(entry.get("M"), str) and entry["M"]:
+            member_ids.add(entry["M"])
+        else:
+            raise ValueError("a mention names neither a member nor everyone")
+    if member_ids and own_id is None:
+        return None, everyone
+    return own_id in member_ids, everyone
+
+
 def _extract_messages(
     conn: Any,
     tables: set[str],
@@ -294,6 +320,14 @@ def _extract_messages(
             unreadable.add((conversation_id, str(mid)))
             continue
 
+        mentions_me: bool | None = None
+        mentions_all: bool | None = None
+        try:
+            mentions_me, mentions_all = _read_mentions(r["_contentMetadata"], own_id)
+        except ValueError as exc:
+            # The message itself is kept, so its conversation is not stale
+            failures.append(f"LINE message {mid} in conversation {conversation_id}: mentions unknown: {exc}")
+
         msg: dict[str, Any] = {
             "id": str(mid),
             "conversation_id": conversation_id,
@@ -302,6 +336,8 @@ def _extract_messages(
             "sender_id": sender_id,
             "sender": sender,
             "is_self": is_self,
+            "mentions_me": mentions_me,
+            "mentions_all": mentions_all,
             "type": msg_type,
             "text": text,
             "version": ts_sec,

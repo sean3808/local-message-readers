@@ -112,6 +112,8 @@ LINE 的回复会带 `quoted`，内含原消息的 `author`、`time`、`text` �
 
 LINE 的 `recent` 会从严格晚于 `--since` 的最早消息开始，并保留分页边界上同一时间的所有消息。要继续读取，原样传回最后一条 `time`。更新不完整或失败时，保留原来的游标，直到下一次成功更新。更新失败后可用 `--no-refresh` 查询已归档的记录。`recent` 按发送时间查询，如果事后补进的消息时间在游标当时或更早，需要从更早的时间重查。同名会话请从错误的 `alternatives` 列表中选择 ID。
 
+每条 LINE 消息都有 `mentions_me`（有人点名提及你）和 `mentions_all`（有人提及所有人）：值为 `true`、`false`，无法判断时为 `null`。在 OpenChat 中会以你在该社群的成员 ID 判断。
+
 ### 5. Teams：下载附件（第一次登录）
 
 消息 JSON 会列出每个附件的 `name` 和 `url`。要下载文件，执行：

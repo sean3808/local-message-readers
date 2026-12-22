@@ -35,6 +35,8 @@ REQUIRED_MESSAGE_KEYS = {
     "sender_id",
     "sender",
     "is_self",
+    "mentions_me",
+    "mentions_all",
     "type",
     "text",
     "edited",
@@ -73,6 +75,8 @@ def _assert_messages(messages: list[dict[str, Any]]) -> None:
         assert REQUIRED_MESSAGE_KEYS <= msg.keys()
         assert msg["conversation_id"]
         _assert_quoted(msg["quoted"])
+        for fact in ("mentions_me", "mentions_all"):
+            assert msg[fact] is None or isinstance(msg[fact], bool)
     stamps = [msg["timestamp"] for msg in messages]
     assert stamps == sorted(stamps)
 

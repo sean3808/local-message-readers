@@ -439,9 +439,12 @@ def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_pa
     code = line_main([*args, "--refresh", "messages", "u_bob_fictional"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert len(payload["failures"]) == 2
+    assert len(payload["failures"]) == 3
     assert any("msg_bob_bad_json" in f for f in payload["failures"])
     assert any("msg_bob_non_obj" in f for f in payload["failures"])
+    # A readable text message is kept; only whether it mentions anyone is unknown
+    assert any("msg_alice_text" in f and "mentions unknown" in f for f in payload["failures"])
+    assert {c["id"] for c in payload["refresh"]["stale_conversations"]} == {"u_bob_fictional"}
     assert payload["messages"] == previous["messages"]
     assert payload["refresh"]["status"] == "partial"
     assert payload["refresh"]["current_up_to"] == previous["refresh"]["current_up_to"]

@@ -112,6 +112,8 @@ A LINE reply carries `quoted` with the original's `author`, `time`, `text` and `
 
 LINE `recent` returns the oldest messages strictly after `--since` and keeps all messages tied at the page boundary. To continue, pass the last `time` unchanged. If a refresh is partial or failed, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. `recent` uses send times, so messages added to the archive at or before the cursor require a read from an earlier time. If a name matches multiple conversations, use an ID from the error's `alternatives` list.
 
+Every LINE message has `mentions_me` (someone mentioned you personally) and `mentions_all` (someone mentioned everyone): `true`, `false`, or `null` when it cannot be determined. In OpenChat your own member id in that community is used.
+
 ### 5. Teams: download attachments (first sign-in)
 
 Message JSON lists each attachment's `name` and `url`. To download files, run:

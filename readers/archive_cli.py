@@ -149,6 +149,8 @@ def format_archive_message(
         "sender_id": m["sender_id"],
         "sender": m["sender"],
         "is_self": m["is_self"],
+        "mentions_me": m["mentions_me"],
+        "mentions_all": m["mentions_all"],
         "type": m["type"],
         "text": m["text"],
         "edited": m["edited"],
