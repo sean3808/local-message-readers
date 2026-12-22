@@ -513,13 +513,18 @@ def read_message_row(conn: Any, conversation_id: str, message_id: str) -> Any | 
     """The row of one message of a conversation (thread replies belong to the parent room), or None."""
     thread_parents = _read_thread_parents(conn, _existing_tables(conn))
     rows = conn.execute(
-        "SELECT _chatId, _createdTime, _contentType, _contentMetadata, _contentInfo FROM _message WHERE _id = ?",
+        "SELECT _chatId, _from, _createdTime, _contentType, _contentMetadata, _contentInfo FROM _message WHERE _id = ?",
         (message_id,),
     )
     return next(
         (r for r in rows if thread_parents.get(str(r["_chatId"]), str(r["_chatId"])) == conversation_id),
         None,
     )
+
+
+def read_own_id(conn: Any, conversation_id: str) -> str | None:
+    """The user's id in a conversation, or None when unknown."""
+    return _read_own_ids(conn, _existing_tables(conn)).in_conversation(conversation_id)
 
 
 def read_line_data(conn: Any) -> LineSnapshotData:

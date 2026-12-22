@@ -86,7 +86,7 @@ def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any]
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     validate_query_args(args)
     if args.cmd == "download":
-        check_line_dest_dir(args.to_dir)
+        check_line_dest_dir(args.to_dir, args.db_path)
     archive, refresh, failures = _open_and_refresh(args)
     try:
         result = _download(args, archive, failures) if args.cmd == "download" else _query(args, archive)
@@ -102,7 +102,9 @@ def _download(args: argparse.Namespace, archive: Archive, failures: list[str]) -
     conversation = _resolve_conversation(archive, args.conversation)
     cache_path = get_line_key_cache_path(archive.db_path)
     with open_line_snapshot(resolve_line_db_path(args.db_path), cache_path=cache_path, failures=failures) as conn:
-        return download_message(conn, conversation, args.message_id, args.to_dir)
+        return download_message(
+            conn, conversation, args.message_id, args.to_dir, db_path=args.db_path, failures=failures
+        )
 
 
 def _query(args: argparse.Namespace, archive: Archive) -> dict[str, Any]:

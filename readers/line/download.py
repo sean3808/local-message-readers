@@ -11,11 +11,12 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from readers.line.db import get_default_line_db_dir
-from readers.line.extract import content_type_name, format_line_time, read_message_row
+from readers.line.extract import content_type_name, format_line_time, read_message_row, read_own_id
 from readers.safe_copy import (
     REASON_FILE_MISSING,
     REASON_SYMLINK_REJECTED,
@@ -23,13 +24,16 @@ from readers.safe_copy import (
     check_dest_dir,
     copy_verified,
     hash_file,
-    is_inside_root,
+    is_at_or_inside,
     is_reparse_or_symlink,
     item,
+    with_link_targets,
 )
+from readers.settings import get_path_setting
 
 REASON_NEVER_DOWNLOADED = "never_downloaded"
 REASON_SIZE_DIFFERS = "size_differs_from_original"
+REASON_SIZE_UNKNOWN = "original_size_unknown"
 REASON_UNSAFE_PATH = "unsafe_path_rejected"
 REASON_PATH_INSIDE_LINE_DATA = "path_inside_line_data"
 REASON_MALFORMED_CONTENT_INFO = "malformed_content_info"
@@ -40,10 +44,11 @@ _NEVER_DOWNLOADED_HINT = (
 )
 # The user's saved copy first, then the originals of a file sent from this computer.
 _FILE_PATH_KEYS = ("downloadedPath", "originalPath", "path")
-# An image is covered only when the user saved it.
-_IMAGE_PATH_KEYS = ("downloadedPath",)
+# Only the user's saved copy: for an image, and for a message known to be from someone else.
+_SAVED_PATH_KEYS = ("downloadedPath",)
 
-# GetDriveTypeW values of local drives; a mapped network drive is DRIVE_REMOTE.
+# GetDriveTypeW values: no such root, and the local drives. A mapped network drive is DRIVE_REMOTE.
+_DRIVE_NO_ROOT = 1
 _DRIVE_REMOVABLE = 2
 _DRIVE_FIXED = 3
 
@@ -54,14 +59,24 @@ _RESERVED_NAMES = frozenset(
 )
 
 
-def check_line_dest_dir(dest_dir: str) -> None:
-    """Require an existing destination directory outside the LINE data folder."""
-    data_dir = str(_line_data_dir())
-    check_dest_dir(dest_dir, [data_dir], [data_dir], "LINE data folder")
+def check_line_dest_dir(dest_dir: str, db_path: str | None) -> None:
+    """Require an existing destination directory outside the LINE data folders."""
+    check_dest_dir(dest_dir, *_protected_folders(db_path), "LINE data folder")
 
 
-def _line_data_dir() -> Path:
-    return get_default_line_db_dir().parent
+def _protected_folders(db_path: str | None) -> tuple[list[str], list[str]]:
+    """The folders nothing is read from or written to, and the folders whose direct-child links are protected too.
+
+    LINE's data folder, and the folder of a database configured elsewhere.
+    """
+    default_db_dir = get_default_line_db_dir()
+    roots = [default_db_dir.parent]
+    parents = [default_db_dir.parent, default_db_dir]
+    configured = db_path if db_path is not None else get_path_setting("line_db_path")
+    if configured is not None:
+        roots.append(Path(configured).parent)
+        parents.append(Path(configured).parent)
+    return [str(p) for p in roots], [str(p) for p in parents]
 
 
 def _drive_type(root: str) -> int:
@@ -87,10 +102,15 @@ def _parse_local_path(raw: str) -> list[str] | None:
     return [path[:3], *parts] if parts else None
 
 
-def _check_source(raw: str) -> tuple[str | None, str | None]:
+def _check_source(raw: str, db_path: str | None) -> tuple[str | None, str | None]:
     """The path of a readable regular file on a local drive, or the reason it must not be read."""
     parts = _parse_local_path(raw)
-    if parts is None or _drive_type(parts[0]) not in (_DRIVE_REMOVABLE, _DRIVE_FIXED):
+    if parts is None:
+        return None, REASON_UNSAFE_PATH
+    drive_type = _drive_type(parts[0])
+    if drive_type == _DRIVE_NO_ROOT:
+        return None, REASON_FILE_MISSING
+    if drive_type not in (_DRIVE_REMOVABLE, _DRIVE_FIXED):
         return None, REASON_UNSAFE_PATH
     current = parts[0]
     info: os.stat_result | None = None
@@ -103,20 +123,30 @@ def _check_source(raw: str) -> tuple[str | None, str | None]:
         # lstat does not follow a link, and no component below one is ever looked at
         if is_reparse_or_symlink(info):
             return None, REASON_SYMLINK_REJECTED
-    if is_inside_root(current, str(_line_data_dir())):
+    if any(is_at_or_inside(current, root) for root in with_link_targets(*_protected_folders(db_path))):
         return None, REASON_PATH_INSIDE_LINE_DATA
     if info is None or not stat.S_ISREG(info.st_mode):
         return None, REASON_FILE_MISSING
     return current, None
 
 
-def _original_size(metadata: dict[str, Any], info: dict[str, Any]) -> int | None:
-    """The size of the original: FILE_SIZE, else what LINE recorded when it saved the copy; None when unknown."""
-    for value in (metadata.get("FILE_SIZE"), info.get("downloadedFileSize")):
+def _original_size(raw_metadata: str | None, info: dict[str, Any], report: Callable[[str], None]) -> int | None:
+    """The size of the original: FILE_SIZE, else what LINE recorded when it saved the copy; None when unknown.
+
+    A size that is there but cannot be read is reported, without its value.
+    """
+    try:
+        metadata = _json_dict(raw_metadata)
+    except (TypeError, ValueError):
+        report("_contentMetadata is not a JSON object, so its size is unreadable")
+        metadata = {}
+    for name, value in (("FILE_SIZE", metadata.get("FILE_SIZE")), ("downloadedFileSize", info.get("downloadedFileSize"))):
+        if value is None:
+            continue
         try:
             return int(value)
-        except (TypeError, ValueError):
-            continue
+        except (TypeError, ValueError, OverflowError):
+            report(f"unreadable size in {name}")
     return None
 
 
@@ -127,31 +157,35 @@ def _json_dict(raw: str | None) -> dict[str, Any]:
     return value
 
 
-def _copy_message_file(content_type: int, raw_info: str | None, raw_metadata: str | None, dest_dir: str):
+def _copy_message_file(
+    row: Any, from_other: bool, dest_dir: str, db_path: str | None, report: Callable[[str], None]
+) -> dict[str, object]:
+    content_type = int(row["_contentType"] or 0)
     kind = content_type_name(content_type)
     if kind not in ("file", "image"):
         return item(None, "unsupported", REASON_UNSUPPORTED_MESSAGE_TYPE)
     try:
-        info = _json_dict(raw_info)
+        info = _json_dict(row["_contentInfo"])
     except (TypeError, ValueError):
+        report("_contentInfo is not a JSON object")
         return item(kind, "unsupported", REASON_MALFORMED_CONTENT_INFO)
-    keys = _FILE_PATH_KEYS if kind == "file" else _IMAGE_PATH_KEYS
+    keys = _SAVED_PATH_KEYS if kind == "image" or from_other else _FILE_PATH_KEYS
     paths = list(dict.fromkeys(p for key in keys if isinstance(p := info.get(key), str) and p))
     if not paths:
         if kind == "image":
             return item(kind, "unsupported", REASON_UNSUPPORTED_MESSAGE_TYPE)
         return item(kind, "not_found", REASON_NEVER_DOWNLOADED, hint=_NEVER_DOWNLOADED_HINT)
 
-    try:
-        expected_size = _original_size(_json_dict(raw_metadata), info)
-    except (TypeError, ValueError):
-        expected_size = _original_size({}, info)
+    expected_size = _original_size(row["_contentMetadata"], info, report)
 
     reasons: list[str] = []
     for raw_path in paths:
-        path, reason = _check_source(raw_path)
+        path, reason = _check_source(raw_path, db_path)
         if path is None:
             reasons.append(reason)
+            continue
+        if expected_size is None:
+            reasons.append(REASON_SIZE_UNKNOWN)
             continue
         try:
             digest, _ = hash_file(path)
@@ -160,28 +194,43 @@ def _copy_message_file(content_type: int, raw_info: str | None, raw_metadata: st
         except OSError:
             reasons.append(REASON_FILE_MISSING)
             continue
-        if expected_size is not None and size != expected_size:
+        if size != expected_size:
             reasons.append(REASON_SIZE_DIFFERS)
             continue
         return copy_verified(kind, path, dest_dir, os.path.basename(path), digest)
 
-    # A file that is there but changed says the most, then a rejected path, then a missing file
-    reason = min(reasons, key=lambda r: (r != REASON_SIZE_DIFFERS, r == REASON_FILE_MISSING))
+    # A file that is there but cannot be accepted says the most, then a rejected path, then a missing file
+    reason = min(reasons, key=lambda r: (r not in (REASON_SIZE_DIFFERS, REASON_SIZE_UNKNOWN), r == REASON_FILE_MISSING))
     return item(kind, "not_found", reason)
 
 
-def download_message(conn: Any, conversation: dict[str, Any], message_id: str, dest_dir: str) -> dict[str, Any]:
+def download_message(
+    conn: Any,
+    conversation: dict[str, Any],
+    message_id: str,
+    dest_dir: str,
+    *,
+    db_path: str | None,
+    failures: list[str],
+) -> dict[str, Any]:
     """Look up one message of a conversation in a LINE snapshot and copy its saved file to dest_dir."""
     row = read_message_row(conn, conversation["id"], message_id)
     if row is None:
         raise ValueError(f"Message not found in the LINE database: {message_id}")
     content_type = int(row["_contentType"] or 0)
     timestamp = row["_createdTime"] / 1000
+    own_id = read_own_id(conn, conversation["id"])
+    sender_id = str(row["_from"]) if row["_from"] else ""
+    from_other = bool(sender_id) and own_id is not None and sender_id != own_id
+
+    def report(problem: str) -> None:
+        failures.append(f"LINE message {message_id} in conversation {conversation['id']}: {problem}")
+
     return {
         "conversation": {key: conversation[key] for key in ("id", "name", "is_group")},
         "message_id": message_id,
         "time": format_line_time(timestamp),
         "timestamp": int(timestamp) if timestamp == int(timestamp) else timestamp,
         "message_type": content_type_name(content_type),
-        "items": [_copy_message_file(content_type, row["_contentInfo"], row["_contentMetadata"], dest_dir)],
+        "items": [_copy_message_file(row, from_other, dest_dir, db_path, report)],
     }

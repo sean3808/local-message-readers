@@ -57,13 +57,12 @@ def is_reparse_or_symlink(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_ATTR)
 
 
-def check_dest_dir(dest_dir: str, protected_roots: list[str], scan_parents: list[str], protected_label: str) -> None:
-    """Require dest_dir to be an existing directory outside the protected folders.
+def is_at_or_inside(candidate: str, root: str) -> bool:
+    return norm_compare_path(candidate) == norm_compare_path(root) or is_inside_root(candidate, root)
 
-    The targets of links that are direct children of a folder in `scan_parents` are protected too.
-    """
-    if not os.path.isdir(dest_dir):
-        raise ValueError(f"Destination is not an existing directory: {dest_dir}")
+
+def with_link_targets(protected_roots: list[str], scan_parents: list[str]) -> list[str]:
+    """The protected folders, plus the targets of links that are direct children of a folder in `scan_parents`."""
     roots = list(protected_roots)
     for parent in scan_parents:
         if os.path.isdir(parent):
@@ -78,15 +77,18 @@ def check_dest_dir(dest_dir: str, protected_roots: list[str], scan_parents: list
                             roots.append(os.path.realpath(entry.path))
             except OSError:
                 pass
-    norm_dest = norm_compare_path(dest_dir)
-    for root in roots:
-        norm_root = norm_compare_path(root)
-        try:
-            common = os.path.commonpath([norm_root, norm_dest])
-        except ValueError:
-            common = ""
-        if common == norm_root:
-            raise ValueError(f"Destination must not be inside the {protected_label}")
+    return roots
+
+
+def check_dest_dir(dest_dir: str, protected_roots: list[str], scan_parents: list[str], protected_label: str) -> None:
+    """Require dest_dir to be an existing directory outside the protected folders.
+
+    The targets of links that are direct children of a folder in `scan_parents` are protected too.
+    """
+    if not os.path.isdir(dest_dir):
+        raise ValueError(f"Destination is not an existing directory: {dest_dir}")
+    if any(is_at_or_inside(dest_dir, root) for root in with_link_targets(protected_roots, scan_parents)):
+        raise ValueError(f"Destination must not be inside the {protected_label}")
 
 
 def hash_file(path: str) -> tuple[str, bytes]:
