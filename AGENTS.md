@@ -48,12 +48,12 @@ In the commands below, `<repo>` is the folder where you cloned this repository. 
 
 Same for `teams-reader` and `line-reader` (`readers/refresh.py`). When a conversation was skipped, or a message in it could not be read, `refresh.status` is `"partial"`:
 
-- `refresh.stale_conversations` lists `[{id, name, last_synced_at}]`. `last_synced_at` is the last time that conversation was read completely, or `null` when unknown (never yet, or not since the version that records it was installed). The key is absent on any other status.
+- `refresh.stale_conversations` lists `[{id, name, last_synced_at}]`. `last_synced_at` is the start of the last refresh that read that conversation completely, or `null` when unknown (never yet, or not since the version that records it was installed). The key is absent on any other status.
 - `refresh.current_up_to` keeps its previous value, and no throttle token is left, so the next query refreshes again.
 - All query commands still return the archived messages of the stale conversations; the other conversations were updated.
 - The caller keeps its previous `--since`: messages recovered later can be older than the last one returned.
 
-A problem that loses no message (a degraded field whose message was kept, an undeletable snapshot copy, a version conflict) is listed in `failures` only, and `refresh.status` stays `"ok"`. A failure whose conversation cannot be identified fails the whole refresh (`"failed"`).
+A problem that loses no message (a degraded field whose message was kept, a damaged Teams conversation record whose messages were read, an undeletable snapshot copy, a version conflict) is listed in `failures` only, and `refresh.status` stays `"ok"`. A failure whose conversation cannot be identified fails the whole refresh (`"failed"`).
 
 ## Leftover snapshots
 

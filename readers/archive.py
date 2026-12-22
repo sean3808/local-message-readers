@@ -251,6 +251,11 @@ def _include_conversations_sql(column: str, ids: Collection[str] | None) -> tupl
     return f" AND {column} IN ({placeholders})", unique
 
 
+def sync_time_now() -> str:
+    """The current time the way sync times are stored: local ISO 8601 with offset, to the second."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 def get_default_data_dir() -> Path:
     """Get the reader's user data directory; unaffected by archive path overrides."""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -649,7 +654,7 @@ class Archive:
         sync_time: str | None = None,
     ) -> None:
         """Record the sync status and time for the given channel and source."""
-        t = sync_time or datetime.now().astimezone().isoformat(timespec="seconds")
+        t = sync_time or sync_time_now()
         with closing(self._connect()) as conn:
             conn.execute(
                 """
@@ -663,20 +668,20 @@ class Archive:
             )
             conn.commit()
 
-    def record_cache_read(self, channel: str, read: Collection[str], stale: Collection[str]) -> None:
-        """Record a finished cache read: conversations in `read` but not in `stale` were read completely just now.
+    def record_cache_read(self, channel: str, read: Collection[str], stale: Collection[str], read_at: str) -> None:
+        """Record a finished cache read: conversations in `read` but not in `stale` are complete up to `read_at`.
 
+        `read_at` is taken before the local data is copied, because later messages are not in the copy.
         The channel's sync time moves only when nothing is stale, so it always means "every conversation reaches this time".
         """
-        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE conversations SET last_complete_read = ? WHERE channel = ? AND id IN (SELECT value FROM json_each(?))",
-                (now_iso, channel, json.dumps(sorted(set(read) - set(stale)))),
+                (read_at, channel, json.dumps(sorted(set(read) - set(stale)))),
             )
             conn.commit()
         if not stale:
-            self.record_sync(channel, source="cache", status="ok", sync_time=now_iso)
+            self.record_sync(channel, source="cache", status="ok", sync_time=read_at)
 
     def describe_stale_conversations(self, channel: str, conversation_ids: Collection[str]) -> list[dict[str, Any]]:
         """`[{id, name, last_synced_at}]` ordered by id; a conversation the Archive does not hold yet is named by its id."""

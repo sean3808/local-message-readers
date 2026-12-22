@@ -28,14 +28,14 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
    - Teams may resolve a shared name by itself or return an ambiguity `error`: follow "Same-name conversations" in the Teams section. A name that is not found is also an `error`, not "no messages".
 3. **Write output to a file**: redirect results into `<repo>/fixtures/local/` (excluded by that repo's `.gitignore`), then read back the fields the answer needs plus every top-level status field: `refresh`, `backup`, `failures`, `truncated`, `conversation` and `alternatives` whenever they are present. When called from another project, still write into `<repo>/fixtures/local/`, never into the calling project. Done when: conversation content appears only in this folder and in the reply to the user.
 4. **Report and completeness**: attach the time and the speaker to every conclusion (`sender`; `is_self` marks the user's own messages; in groups identify members by `sender`).
-   - A non-empty `failures` means some data could not be read and the result is incomplete: tell the user which items failed.
+   - A non-empty `failures` means some data could not be read: tell the user which items failed. For WeChat the result is then incomplete. For Teams and LINE `refresh.status` says whether messages are missing: with `ok` every message was read, and the item is only a detail (a field that could not be parsed, two versions of a message that cannot be ordered).
    - A `failures` entry "Temporary snapshot could not be deleted" is the exception: it takes nothing away from the data (`refresh.status` stays `ok`), but a copy of the chat data is still at that path. Tell the user the path; a refresh an hour or more later deletes it.
    - `refresh.status` is `partial` (Teams, LINE): follow "Partial refresh" below.
    - `refresh.leftover_snapshots` (Teams, LINE) reports copies left by earlier interrupted runs. `removed` needs no action; tell the user the paths in `not_removed`, which the next refresh tries again.
    - Teams `alternatives`, and a refresh that was skipped or failed, are always part of the report (see "Same-name conversations" and "Freshness").
    - `recent`, `messages`, and `search` report `truncated` when matching rows remain. For LINE `recent`, continue as described under LINE. For other queries, `--limit` keeps the newest results, returned oldest to newest. Raise `--limit` and read again, or split `messages` / `search` by `--start` / `--end`. The `recent` response also reports `excluded_messages`, which counts rows excluded by the channel's conversation settings before applying the limit.
-   - Done when: `failures` holds nothing but undeleted-snapshot entries and `truncated` is false.
-5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete (`refresh.status` is `ok`), keep the last message's exact `time` for the next `--since`. After a `partial` or `failed` refresh keep the previous `--since` instead. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
+   - Done when: every `failures` item and stale conversation is in the reply, and `truncated` is false.
+5. **Watermark**: for Teams and LINE, run `recent` with `--refresh`. When the read is complete (`refresh.status` is `ok` and `truncated` is false), keep the last message's exact `time` for the next `--since`. After a `partial` or `failed` refresh keep the previous `--since` instead. WeChat and Teams include the boundary, so deduplicate those results by `(conversation_id, id)`. For LINE, follow the continuation rules in the LINE section. Watermarks apply to `recent` queries.
 
 ## Partial refresh (Teams, LINE)
 
@@ -60,7 +60,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **Freshness**, check on every query:
 
-- `refresh.current_up_to` is the last time every conversation in the cache was read completely (not the time of the last message). Always state it in the reply (when it is `null`, follow the `null` rule below).
+- `refresh.current_up_to` is the last time every conversation in the cache was read completely, taken when that refresh started (not the time of the last message). Always state it in the reply (when it is `null`, follow the `null` rule below).
 - `refresh.status`, with `refresh.reason` on every skip:
   - `ok`: synced just now.
   - `partial`: synced just now except for the conversations in `refresh.stale_conversations`; see "Partial refresh".

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from readers.archive import Archive
+from readers.archive import Archive, sync_time_now
 from readers.line.db import TEMP_PREFIX, open_line_snapshot, resolve_line_db_path
 from readers.line.extract import read_line_data
 from readers.line.keycache import get_line_key_cache_path
@@ -34,13 +34,14 @@ def ingest_line(archive: Archive, db_path: Path, cleanup_failures: list[str]) ->
     A snapshot that cannot be deleted is added to `cleanup_failures`, so the caller has it even when this raises.
     """
     cache_path = get_line_key_cache_path(archive.db_path)
+    read_at = sync_time_now()
     with open_line_snapshot(db_path, cache_path=cache_path, failures=cleanup_failures) as conn:
         snapshot = read_line_data(conn)
     archive.ingest_conversations(CHANNEL, snapshot.conversations, source="local")
     archive.ingest_messages(CHANNEL, snapshot.messages, source="local")
     archive.replace_channel_folders(CHANNEL, snapshot.folders, error=snapshot.folder_error)
     read = {c["id"] for c in snapshot.conversations} | {m["conversation_id"] for m in snapshot.messages}
-    archive.record_cache_read(CHANNEL, read, snapshot.stale_conversations)
+    archive.record_cache_read(CHANNEL, read, snapshot.stale_conversations, read_at)
     return RefreshOutcome(
         success=True,
         failures=snapshot.failures,

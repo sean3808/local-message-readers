@@ -15,7 +15,7 @@ from typing import Any
 
 from ccl_chromium_reader.ccl_chromium_indexeddb import WrappedIndexDB
 
-from readers.archive import Archive
+from readers.archive import Archive, sync_time_now
 from readers.refresh import RefreshOutcome
 from readers.settings import get_path_setting
 from readers.snapshot_dir import remove_snapshot_dir
@@ -161,10 +161,12 @@ def load_latest_conversation_records(
     leveldb_dir: Path,
     blob_dir: Path | None,
     failures: list[str] | None = None,
+    failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
     """Read the snapshot's conversations store; raises SnapshotError if the database or store is missing."""
     return _load_latest_records(
-        leveldb_dir, blob_dir, "conversation-manager", "conversations", required=True, failures=failures
+        leveldb_dir, blob_dir, "conversation-manager", "conversations", required=True,
+        failures=failures, failed_keys=failed_keys,
     )
 
 
@@ -273,6 +275,7 @@ def ingest_cache(
 ) -> RefreshOutcome:
     """Copy the WV2Profile_tfl\\IndexedDB snapshot to a temp area, parse and import it into the archive, and return a RefreshOutcome."""
     failures: list[str] = []
+    read_at = sync_time_now()
     cache_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
     try:
         try:
@@ -283,9 +286,10 @@ def ingest_cache(
             return RefreshOutcome(success=False, failures=failures, error=err)
 
         # 1. Import conversations
+        failed_conversation_keys: set[Any] = set()
         try:
             latest_conv_records = load_latest_conversation_records(
-                temp_leveldb, temp_blob, failures=failures
+                temp_leveldb, temp_blob, failures=failures, failed_keys=failed_conversation_keys
             )
         except Exception as e:  # noqa: BLE001
             err = f"Failed to parse the Teams snapshot: {e}"
@@ -323,6 +327,7 @@ def ingest_cache(
                 })
             except Exception as e:  # noqa: BLE001
                 failures.append(f"Could not parse record: store='conversations', key='{k}', seq={seq}: {e}")
+                failed_conversation_keys.add(k)
 
         archive.ingest_conversations(
             channel="teams",
@@ -344,8 +349,9 @@ def ingest_cache(
         unreadable: set[Any] = set()
         all_norm_messages = _normalize_replychains(latest_replychains, failures, unreadable=unreadable)
         tainted = _tainted_conversation_ids(failed_keys)
+        unlisted = _tainted_conversation_ids(failed_conversation_keys)
         # A failure that no conversation can be blamed for could be hiding messages of any of them
-        if any(cid is UNKNOWN_KEY or not cid for cid in tainted | unreadable):
+        if any(cid is UNKNOWN_KEY or not cid for cid in tainted | unreadable | unlisted):
             err = _UNKNOWN_KEY_ERROR
             failures.append(err)
             return RefreshOutcome(success=False, failures=failures, error=err)
@@ -361,9 +367,11 @@ def ingest_cache(
                 failures=failures,
             )
 
-        read = {c["id"] for c in normalised_conversations} | {m["conversation_id"] for m in all_norm_messages}
-        stale = {str(cid) for cid in tainted | unreadable}
-        archive.record_cache_read("teams", read, stale)
+        with_messages = {m["conversation_id"] for m in all_norm_messages}
+        # A damaged conversation record costs only its name and unread state when the messages themselves were read
+        stale = {str(cid) for cid in tainted | unreadable | (unlisted - with_messages)}
+        read = {c["id"] for c in normalised_conversations} | with_messages
+        archive.record_cache_read("teams", read, stale, read_at)
         return RefreshOutcome(success=True, failures=failures, stale_conversations=stale)
 
     except Exception as e:  # noqa: BLE001

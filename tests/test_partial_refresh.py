@@ -71,12 +71,13 @@ def _iso_local(iso: str) -> str:
 class _FakeStore:
     """Reports undecodable records the way ccl_chromium_reader does: through the handler, not in the iteration."""
 
-    def __init__(self, records: list[SimpleNamespace], undecodable_keys: list[object]):
-        self.records, self.undecodable_keys = records, undecodable_keys
+    def __init__(self, records: list[SimpleNamespace], undecodable_keys: list[object], raw_keys: list[object] = ()):
+        self.records = records
+        self.undecodable_keys = [*(SimpleNamespace(value=key) for key in undecodable_keys), *raw_keys]
 
     def iterate_records(self, bad_deserializer_data_handler):
         for key in self.undecodable_keys:
-            bad_deserializer_data_handler(SimpleNamespace(value=key), b"")
+            bad_deserializer_data_handler(key, b"")
         yield from self.records
 
 
@@ -102,6 +103,7 @@ class TeamsSource(Source):
         }
         self.bad_chain_keys: list[object] = []
         self.bad_conversation_keys: list[object] = []
+        self.unreadable_conversation_keys: list[object] = []
         monkeypatch.setattr("readers.teams.snapshot.WrappedIndexDB", lambda *_: self)
 
     # The WrappedIndexDB interface that the snapshot reader uses
@@ -124,7 +126,7 @@ class TeamsSource(Source):
                 record(cid, {"id": cid, "threadProperties": {"topic": name}, "lastMessageTimeUtc": 1794268800000})
                 for cid, name in self.names.items() if cid not in self.bad_conversation_keys
             ]
-            return _FakeDb(conversations=_FakeStore(rows, self.bad_conversation_keys))
+            return _FakeDb(conversations=_FakeStore(rows, self.bad_conversation_keys, self.unreadable_conversation_keys))
         rows = [
             record((cid, "chain"), {"conversationId": cid, "messageMap": message_map})
             for cid, message_map in self.messages.items()
@@ -284,6 +286,49 @@ def test_teams_damaged_conversation_the_archive_does_not_hold_is_named_by_its_id
     ]
 
 
+def test_teams_conversation_record_that_cannot_be_read_makes_it_stale_unless_its_messages_were_read(teams, monkeypatch):
+    teams.at(monkeypatch, T1, "conversations")
+    teams.bad_conversation_keys = [teams.hurt]
+    kept = teams.at(monkeypatch, T2, "messages", teams.hurt_name)
+    assert len(kept["failures"]) == 1 and "store='conversations'" in kept["failures"][0]
+    assert kept["refresh"]["status"] == "ok"
+    assert _ids(kept) == {"h1"}
+
+    del teams.messages[teams.hurt]
+    skipped = teams.at(monkeypatch, T3, "messages", teams.hurt_name)
+    assert skipped["refresh"]["status"] == "partial"
+    assert skipped["refresh"]["stale_conversations"] == [
+        {"id": teams.hurt, "name": teams.hurt_name, "last_synced_at": _iso_local(T2)}
+    ]
+    assert _ids(skipped) == {"h1"}
+
+
+def test_teams_conversation_record_with_an_unreadable_key_fails_the_whole_refresh(teams, monkeypatch):
+    teams.at(monkeypatch, T1, "conversations")
+
+    teams.unreadable_conversation_keys = [None]
+    out = teams.at(monkeypatch, T2, "conversations")
+    assert out["refresh"]["status"] == "failed"
+    assert "unidentifiable origin" in out["refresh"]["error"]
+    assert out["refresh"]["current_up_to"] == _iso_local(T1)
+
+
+def test_recorded_time_is_when_the_copy_was_taken_not_when_reading_ended(source, monkeypatch):
+    """Messages that arrive while a long refresh is reading are not in the copy, so the time must not cover them."""
+    module = f"readers.{source.channel}." + ("snapshot._copy_cache_snapshot" if source.channel == "teams" else "sync.open_line_snapshot")
+    target, name = module.rsplit(".", 1)
+    copy = getattr(sys.modules[target], name)
+
+    def slow_copy(*args, **kwargs):
+        _set_clock(monkeypatch, T2)
+        return copy(*args, **kwargs)
+
+    monkeypatch.setattr(module, slow_copy)
+    out = source.at(monkeypatch, T1, "conversations")
+    assert Archive(source.archive_path).get_data_current_up_to(source.channel) == _iso_local(T1)
+    assert out["refresh"]["current_up_to"] == _iso_local(T1)
+
+
 def _degraded_field(teams: TeamsSource, _monkeypatch) -> str:
     teams.messages[teams.hurt] = {"h1": _msg("h1", "<p>hurt invoice</p>", properties={"files": "{bad"})}
     return "field files"
@@ -327,6 +372,7 @@ def test_teams_message_failure_without_a_conversation_fails_the_whole_refresh(te
     out = teams.at(monkeypatch, T2, "recent", "--since", "0")
     assert out["refresh"]["status"] == "failed"
     assert out["refresh"]["current_up_to"] == _iso_local(T1)
+    assert "unidentifiable origin" in out["refresh"]["error"]
     assert "stale_conversations" not in out["refresh"]
     assert "g2" not in _ids(out)
 
