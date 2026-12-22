@@ -4,10 +4,13 @@
   not exist, so the real settings.toml is never consulted.
 - Subprocess tests: always pass ``--settings <file>`` built by ``write_settings`` /
   ``settings_args``; archive, profile and backup destination all live under ``tmp_path``.
+- Temp folder: every test except the real-data smoke tests gets its own, in process and in child
+  processes, because a reader run deletes old snapshot directories it finds there.
 """
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,6 +32,16 @@ def isolated_settings(tmp_path_factory, monkeypatch):
     settings_module.configure(None)
     yield
     settings_module.configure(None)
+
+
+@pytest.fixture(autouse=True)
+def isolated_temp_folder(request, tmp_path_factory, monkeypatch):
+    if request.path.name.endswith("_smoke.py"):
+        return
+    folder = str(tmp_path_factory.mktemp("temp-folder"))
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, folder)
+    monkeypatch.setattr(tempfile, "tempdir", folder)
 
 
 def _toml_value(value) -> str:

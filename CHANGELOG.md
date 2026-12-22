@@ -7,6 +7,7 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### Fixes
 
 - **`teams-reader` no longer reports a deleted cache entry as a record parse failure.** When Teams trims a reply chain from its cache it deletes the key, and the snapshot reader sees that deletion as an empty record. Such records were reported as `Record content is empty or not a valid dict` and the whole conversation was left out of that refresh. A deletion now just removes the key from the snapshot; messages already in the Archive stay there. An empty record that is still live is still a failure. The earlier `-1` placeholder rule is replaced by this one, since those rows are deletions too.
+- **Copies of chat data left in the temp folder by an interrupted run are now deleted.** `teams-reader` and `line-reader` copy the local data into a temp directory and delete it when they finish. A run that was terminated first, usually by the caller's own time limit, left its copy behind for good. The next refresh now deletes such directories once they are an hour old, skips any that is still in use, and reports the result in `refresh.leftover_snapshots` (`{"removed", "not_removed"}`, present only when there was something to delete). A copy that this run cannot delete is reported in `failures`; it no longer ends `repair-fffd` with an unhandled error or makes a LINE refresh fail (#61).
 
 ## [0.4.3] - 2026-12-07
 

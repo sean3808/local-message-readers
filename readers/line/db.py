@@ -15,6 +15,7 @@ import key_extractor
 
 from readers.line.keycache import get_line_key_cache_path, load_cached_key, save_cached_key
 from readers.settings import get_path_setting
+from readers.snapshot_dir import remove_snapshot_dir
 
 TEMP_PREFIX = "line-reader-"
 _EXCLUDE_PREFIXES = ("album_", "keep_", "chatstats_")
@@ -75,8 +76,11 @@ def _open_and_validate(snapshot_path: Path, key: str) -> Any:
 
 
 @contextmanager
-def open_line_snapshot(db_path: Path, cache_path: Path | None = None) -> Iterator[Any]:
-    """Copy the .edb and its WAL/SHM to a per-run temp directory, try cached key or scan once, and open read-only."""
+def open_line_snapshot(db_path: Path, cache_path: Path | None = None, *, failures: list[str]) -> Iterator[Any]:
+    """Copy the .edb and its WAL/SHM to a per-run temp directory, try cached key or scan once, and open read-only.
+
+    A copy that cannot be deleted on exit is reported in `failures`.
+    """
     temp_dir = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX))
     conn = None
     try:
@@ -109,8 +113,4 @@ def open_line_snapshot(db_path: Path, cache_path: Path | None = None) -> Iterato
                 conn.close()
             except Exception:  # noqa: BLE001
                 pass
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        if temp_dir.exists():
-            raise RuntimeError(
-                f"LINE snapshot directory could not be deleted; delete it manually: {temp_dir}"
-            )
+        remove_snapshot_dir(temp_dir, failures)

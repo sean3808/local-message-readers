@@ -18,6 +18,7 @@ from ccl_chromium_reader.ccl_chromium_indexeddb import WrappedIndexDB
 
 from readers.archive import Archive
 from readers.settings import get_path_setting
+from readers.snapshot_dir import remove_snapshot_dir
 from readers.teams.identity import resolve_self_id
 from readers.teams.normalizer import (
     _iso_from_ms,
@@ -251,10 +252,13 @@ def read_cache_messages(profile_dir: Path, failures: list[str]) -> list[dict[str
     whose key cannot be identified makes the whole read untrustworthy and raises SnapshotError.
     """
     failed_keys: set[Any] = set()
-    with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as temp_dir:
+    temp_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
+    try:
         leveldb, blob = _copy_cache_snapshot(profile_dir, temp_dir)
         records = load_latest_replychain_records(leveldb, blob, failures, failed_keys)
         messages = _normalize_replychains(records, failures, report_degraded=False)
+    finally:
+        remove_snapshot_dir(temp_dir, failures)
     if UNKNOWN_KEY in failed_keys:
         raise SnapshotError(f"{_UNKNOWN_KEY_ERROR}: " + "; ".join(failures))
     tainted = _tainted_conversation_ids(failed_keys)
@@ -273,7 +277,8 @@ def ingest_cache(
             temp_leveldb, temp_blob = _copy_cache_snapshot(profile_dir, cache_dir)
         except SnapshotError as e:
             err = str(e)
-            return IngestOutcome(success=False, failures=[err], error=err)
+            failures.append(err)
+            return IngestOutcome(success=False, failures=failures, error=err)
 
         # 1. Import conversations
         try:
@@ -282,7 +287,8 @@ def ingest_cache(
             )
         except Exception as e:  # noqa: BLE001
             err = f"Failed to parse the Teams snapshot: {e}"
-            return IngestOutcome(success=False, failures=[err], error=err)
+            failures.append(err)
+            return IngestOutcome(success=False, failures=failures, error=err)
 
         normalised_conversations = []
         observed_ms = time.time() * 1000.0
@@ -359,6 +365,4 @@ def ingest_cache(
         failures.append(err)
         return IngestOutcome(success=False, failures=failures, error=err)
     finally:
-        shutil.rmtree(cache_dir, ignore_errors=True)
-        if os.path.exists(cache_dir):
-            failures.append(f"Temporary snapshot could not be deleted: {cache_dir}")
+        remove_snapshot_dir(cache_dir, failures)
