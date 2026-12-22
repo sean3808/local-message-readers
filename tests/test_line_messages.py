@@ -72,7 +72,9 @@ def _create_line_messages_db(path: Path, *, include_profile: bool = True) -> Non
                 _createdTime INTEGER,
                 _text TEXT,
                 _contentType INTEGER,
-                _contentMetadata TEXT
+                _contentMetadata TEXT,
+                _relatedMessageId TEXT,
+                _messageRelationType INTEGER
             );
             CREATE TABLE _profile (
                 _mid TEXT PRIMARY KEY,
@@ -122,7 +124,7 @@ def _create_line_messages_db(path: Path, *, include_profile: bool = True) -> Non
                 ('t_thread_1', 1761297250000, 0);
         """)
         conn.execute("""
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_open_root', 's_open_main', 'm_sq_1', 1761297200000, 'Root post', 0, NULL),
                 ('msg_open_reply', 't_thread_1', 'm_sq_1', 1761297250000, 'Thread reply text', 0, NULL),
                 ('msg_open_sub', 's_open_subtalk', 'm_sq_1', 1761297260000, 'Subtalk message', 0, NULL),
@@ -239,7 +241,7 @@ def _add_own_openchat_messages(db_file: Path) -> None:
             INSERT INTO _square VALUES ('sq_other', 'Other Community', 'm_other_self');
             INSERT INTO _squareChat VALUES ('s_other_main', 'sq_other', 'Other OpenChat');
             INSERT INTO _chat VALUES ('s_other_main', 1761297400000, 0);
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_own_main', 's_open_main', 'm_sq_self', 1761297300000, 'Own in room', 0, NULL),
                 ('msg_own_thread', 't_thread_1', 'm_sq_self', 1761297310000, 'Own in thread', 0, NULL),
                 ('msg_own_sub', 's_open_subtalk', 'm_sq_self', 1761297320000, 'Own in sub-talk', 0, NULL),
@@ -327,7 +329,7 @@ def test_groups_and_multi_person_rooms_identify_the_user_by_account_id(tmp_path,
         conn.execute("""
             INSERT INTO _room VALUES ('r_room');
             INSERT INTO _chat VALUES ('r_room', 1761297400000, 0);
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_group_own', 'c_group_dup_1', 'u_self_fictional', 1761297300000, 'Own', 0, NULL),
                 ('msg_group_bob', 'c_group_dup_1', 'u_bob_fictional', 1761297310000, 'Bob', 0, NULL),
                 ('msg_room_own', 'r_room', 'u_self_fictional', 1761297320000, 'Own', 0, NULL),
@@ -420,15 +422,15 @@ def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_pa
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_bob_bad_json", "u_bob_fictional", "u_bob_fictional", 1761297060000, None, 14, "{broken"),
         )
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_bob_non_obj", "u_bob_fictional", "u_bob_fictional", 1761297070000, None, 14, "[1, 2]"),
         )
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_alice_text", "u_alice_2", "u_alice_2", 1761297071000, "Readable text", 0, "{broken"),
         )
     finally:
@@ -460,7 +462,7 @@ def test_subsecond_timestamp_preserves_milliseconds_for_end_round_trip(tmp_path,
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute(
-            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_alice_ms", "u_alice_2", "u_alice_2", 1761297000123, "Subsecond Alice", 0, None),
         )
     finally:
@@ -494,10 +496,10 @@ def test_malformed_message_time_and_unknown_conversation_are_refresh_failures(tm
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute(
-            "INSERT INTO _message VALUES ('msg_no_time', 'u_bob_fictional', 'u_bob_fictional', NULL, 'Text', 0, NULL)"
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('msg_no_time', 'u_bob_fictional', 'u_bob_fictional', NULL, 'Text', 0, NULL)"
         )
         conn.execute(
-            "INSERT INTO _message VALUES ('msg_fraction_ms', 'u_bob_fictional', 'u_bob_fictional', "
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('msg_fraction_ms', 'u_bob_fictional', 'u_bob_fictional', "
             "1761297000123.125, 'Text', 0, NULL)"
         )
     finally:
@@ -512,7 +514,7 @@ def test_malformed_message_time_and_unknown_conversation_are_refresh_failures(tm
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute(
-            "INSERT INTO _message VALUES ('msg_no_chat', '', 'u_bob_fictional', 1761297000000, 'Text', 0, NULL)"
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('msg_no_chat', '', 'u_bob_fictional', 1761297000000, 'Text', 0, NULL)"
         )
     finally:
         conn.close()

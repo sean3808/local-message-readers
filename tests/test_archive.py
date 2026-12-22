@@ -953,7 +953,7 @@ def test_search_messages_covers_text_links_files_quoted_and_marks_quote_hit(temp
             "id": "msg_quote",
             "timestamp": 4000.0,
             "time": "2026-11-10T10:03:00+08:00",
-            "text": "> [Alice Smith, 2026-11-10]: original date proposal\n\nThanks for date",
+            "text": "> [Alice Smith, 2026-11-10T09:00:00+08:00]: original date proposal\n\nThanks for date",
             "quoted": {
                 "author": "Alice Smith",
                 "time": "2026-11-10T09:00:00+08:00",
@@ -1292,7 +1292,7 @@ def test_search_messages_multi_keyword_enrichment_and_truncation(temp_archive: A
     assert hits[1]["matched_keywords"] == ["beta", "alpha"]
     assert hits[1]["hit_in_quote"] is False
 
-    # Missing conversation falls back to conversation_id and is_group=False; hit_in_quote is True if any keyword hits quote
+    # Missing conversation falls back to conversation_id and is_group=False; hit_in_quote is True if any keyword is only in the quote
     assert hits[2]["conversation_name"] == "c_missing"
     assert hits[2]["is_group"] is False
     assert hits[2]["matched_keywords"] == ["beta", "alpha"]

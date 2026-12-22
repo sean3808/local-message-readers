@@ -49,7 +49,8 @@ class LineSource:
 
     def add(self, message_id: str, chat_id: str, metadata: str | None, text: str = "mention probe") -> None:
         self.execute(
-            "INSERT INTO _message VALUES (?, ?, 'u_bob_fictional', 1761297300000, ?, 0, ?)",
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) "
+            "VALUES (?, ?, 'u_bob_fictional', 1761297300000, ?, 0, ?)",
             (message_id, chat_id, text, metadata),
         )
 

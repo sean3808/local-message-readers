@@ -43,7 +43,9 @@ def _create_official_accounts_db(path: Path, passphrase: str = TEST_PASSPHRASE) 
                 _createdTime INTEGER,
                 _text TEXT,
                 _contentType INTEGER,
-                _contentMetadata TEXT
+                _contentMetadata TEXT,
+                _relatedMessageId TEXT,
+                _messageRelationType INTEGER
             );
             CREATE TABLE _profile (
                 _mid TEXT PRIMARY KEY,
@@ -68,7 +70,7 @@ def _create_official_accounts_db(path: Path, passphrase: str = TEST_PASSPHRASE) 
                 ('u_bot_two_fictional', 1761297220000, 1);
         """)
         conn.execute("""
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_alice_1', 'u_alice_fictional', 'u_alice_fictional', 1761297240000, 'Promo from Alice', 0, NULL),
                 ('msg_bob_1', 'u_legacy_type_fictional', 'u_legacy_type_fictional', 1761297235000, 'Promo from Bob', 0, NULL),
                 ('msg_carol_1', 'u_nonzero_nonofficial_fictional', 'u_nonzero_nonofficial_fictional', 1761297232000, 'Promo from Carol', 0, NULL),

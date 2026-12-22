@@ -39,7 +39,9 @@ def _create_line_db(
                 _createdTime INTEGER,
                 _text TEXT,
                 _contentType INTEGER,
-                _contentMetadata TEXT
+                _contentMetadata TEXT,
+                _relatedMessageId TEXT,
+                _messageRelationType INTEGER
             );
             """
         )
@@ -54,16 +56,16 @@ def _create_line_db(
         conn.execute("INSERT INTO _chat VALUES ('c_work_grp', 1761297248000)")
 
         conn.execute(
-            "INSERT INTO _message VALUES ('m_work_1', 'u_work', 'u_work', 1761297245000, 'Dispatch invoice ready', 0, NULL)"
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m_work_1', 'u_work', 'u_work', 1761297245000, 'Dispatch invoice ready', 0, NULL)"
         )
         conn.execute(
-            "INSERT INTO _message VALUES ('m_pers_1', 'u_personal', 'u_personal', 1761297246000, 'Weekend invoice split', 0, NULL)"
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m_pers_1', 'u_personal', 'u_personal', 1761297246000, 'Weekend invoice split', 0, NULL)"
         )
         conn.execute(
-            "INSERT INTO _message VALUES ('m_off_1', 'u_official_work', 'u_official_work', 1761297247000, 'Carrier invoice update', 0, NULL)"
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m_off_1', 'u_official_work', 'u_official_work', 1761297247000, 'Carrier invoice update', 0, NULL)"
         )
         conn.execute(
-            "INSERT INTO _message VALUES ('m_grp_1', 'c_work_grp', 'u_work', 1761297248000, 'Group invoice check', 0, NULL)"
+            "INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES ('m_grp_1', 'c_work_grp', 'u_work', 1761297248000, 'Group invoice check', 0, NULL)"
         )
 
         if include_setting_table:

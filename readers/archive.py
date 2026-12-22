@@ -7,8 +7,10 @@ Versioning follows "newest version wins", and an older version never overwrites 
 
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Collection, Sequence
 from contextlib import closing
@@ -148,6 +150,22 @@ def _parse_json_field(raw: str | None, default: Any) -> Any:
         return json.loads(raw)
     except (json.JSONDecodeError, TypeError):
         return default
+
+
+def _own_text(text: str, quoted: Any) -> str:
+    """The message's own words: `text` without the quote line that the Teams normalizer embeds in it.
+
+    That line is `> [author, time]: quoted text`; its markup and whitespace were normalized once more than
+    in `quoted`, so it is matched word by word. LINE text has no such line and is returned unchanged.
+    """
+    if not isinstance(quoted, dict):
+        return text
+    header = ", ".join(x for x in (quoted.get("author"), quoted.get("time")) if x)
+    line = f"> [{header}]: " if header else "> "
+    words = html.unescape(re.sub(r"<[^>]+>", "", line + (quoted.get("text") or ""))).split()
+    if words == [">"]:
+        return text
+    return re.sub(r"\s+".join(map(re.escape, words)), " ", text, count=1)
 
 
 def _merge_attachments(old: str | None, new: str | None) -> str:
@@ -1712,7 +1730,8 @@ class Archive:
     ) -> tuple[list[dict[str, Any]], bool]:
         """Search messages by one or more keywords (OR semantics across readable text, link targets, attachment file names and quoted content).
 
-        If a hit is in quoted/forwarded content, hit_in_quote=True is set, otherwise False.
+        hit_in_quote is True when at least one matched keyword appears in the quoted/forwarded content
+        and not in the message's own body (its own text and attachment file names), otherwise False.
         Enriches each hit with conversation_name, is_group, and matched_keywords.
         Returns (newest `limit` messages sorted oldest to newest, truncated: bool).
         """
@@ -1806,14 +1825,17 @@ class Archive:
                 q_text_lower = str(quoted.get("text") or "").lower()
                 q_author_lower = str(quoted.get("author") or "").lower()
 
+            own_text_lower = _own_text(msg["text"] or "", quoted).lower()
+
             matched_keywords = []
             hit_in_quote = False
             for kw, kw_lower in kw_lowers:
                 in_quote = kw_lower in q_text_lower or kw_lower in q_author_lower
-                in_body = kw_lower in text_lower or any(kw_lower in f for f in files_lower)
-                if in_body or in_quote:
+                in_files = any(kw_lower in f for f in files_lower)
+                # `text` still contains the embedded quote line, so a match there may be only in the quote
+                if in_files or in_quote or kw_lower in text_lower:
                     matched_keywords.append(kw)
-                    if in_quote:
+                    if not in_files and kw_lower not in own_text_lower:
                         hit_in_quote = True
 
             msg["matched_keywords"] = matched_keywords

@@ -76,7 +76,9 @@ def _create_encrypted_line_db(path: Path, passphrase: str = TEST_PASSPHRASE, *, 
                 _createdTime INTEGER,
                 _text TEXT,
                 _contentType INTEGER,
-                _contentMetadata TEXT
+                _contentMetadata TEXT,
+                _relatedMessageId TEXT,
+                _messageRelationType INTEGER
             );
             CREATE TABLE _profile (
                 _mid TEXT PRIMARY KEY,
@@ -109,7 +111,7 @@ def _create_encrypted_line_db(path: Path, passphrase: str = TEST_PASSPHRASE, *, 
                 ('t_thread_fictional', 1761297250000, 1);
         """)
         conn.execute("""
-            INSERT INTO _message VALUES
+            INSERT INTO _message (_id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata) VALUES
                 ('msg_1', 'u_alice_fictional', 'u_alice_fictional', 1761297240000, 'Hello', 0, NULL),
                 ('msg_root_1', 's_open_main', 'm_sq_1', 1761297200000, 'Root', 0, NULL),
                 ('msg_reply_1', 't_thread_fictional', 'm_sq_1', 1761297250000, 'Reply', 0, NULL);
