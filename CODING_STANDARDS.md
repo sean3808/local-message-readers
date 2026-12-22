@@ -1,6 +1,7 @@
 # Coding Standards
 
 Rules the `/code-review` Standards axis checks diffs against. Every rule comes from a defect or decision in this repo and cites its source.
+Real-world use: `docs/real-world-context.md` (who uses this work, how much data, what is unsupported, which errors matter). Judge Speculative Generality against it: code built for a need the real use does not have is a finding.
 Mechanical rules live in `ruff.toml` and `.pre-commit-config.yaml`; they are not repeated here.
 
 ## A. Failures and recorded status
