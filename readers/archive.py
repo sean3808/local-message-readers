@@ -25,11 +25,14 @@ _CONFLICT_TEXT_COLS = ("text", "type", "files", "quoted", "thread_id")
 _CONFLICT_BOOL_COLS = ("deleted", "edited")
 # Facts that may be unknown (NULL). For one version, a known value replaces an unknown one and never the reverse,
 # whatever the sources; a difference is not a conflict. A newer version brings its own facts, since they describe its text.
-_MENTION_COLS = ("mentions_me", "mentions_all")
+# quoted_is_self is `quoted.is_self`, kept out of the `quoted` JSON so that these rules cover it too.
+_FACT_COLS = ("mentions_me", "mentions_all", "quoted_is_self")
+# What identifies the quoted message inside `quoted`; its text may be normalized differently later.
+_QUOTE_KEYS = ("author", "time")
 _MSG_BASE_COLS = (
     "id, conversation_id, time, timestamp, sender_id, sender, "
     "is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, "
-    "mentions_me, mentions_all"
+    "mentions_me, mentions_all, quoted_is_self"
 )
 
 
@@ -55,6 +58,7 @@ class _StagedMessage(NamedTuple):
     thread_id: str | None
     mentions_me: int | None
     mentions_all: int | None
+    quoted_is_self: int | None
 
 
 def _row_field(row: Any, name: str) -> Any:
@@ -173,11 +177,33 @@ def _merge_attachments_sql(old: str, new: str) -> str:
     )
 
 
+def _known_fact_sql(col: str, row: str, other: str) -> str:
+    """The fact of `row`, or that of `other` when `row` does not know it.
+
+    Who wrote the quoted words is taken over only when both rows quote the same message.
+    """
+    if col != "quoted_is_self":
+        return f"COALESCE({row}.{col}, {other}.{col})"
+    same_quote = " AND ".join(
+        f"json_extract({row}.quoted, '$.{key}') IS json_extract({other}.quoted, '$.{key}')" for key in _QUOTE_KEYS
+    )
+    return f"COALESCE({row}.{col}, CASE WHEN {same_quote} THEN {other}.{col} END)"
+
+
+def _known_fact(col: str, row: sqlite3.Row, other: sqlite3.Row) -> int | None:
+    """Python version of _known_fact_sql."""
+    if row[col] is None and col == "quoted_is_self":
+        a, b = (_parse_json_field(r["quoted"], None) or {} for r in (row, other))
+        if any(a.get(key) != b.get(key) for key in _QUOTE_KEYS):
+            return None
+    return other[col] if row[col] is None else row[col]
+
+
 def _incoming_facts_sql(existing: str) -> str:
-    """SET clauses for the mention facts when the staged row (s) replaces an existing row of the same or an older version."""
+    """SET clauses for the facts when the staged row (s) replaces an existing row of the same or an older version."""
     return ", ".join(
-        f"{col} = CASE WHEN s.version > {existing}.version THEN s.{col} ELSE COALESCE(s.{col}, {existing}.{col}) END"
-        for col in _MENTION_COLS
+        f"{col} = CASE WHEN s.version > {existing}.version THEN s.{col} ELSE {_known_fact_sql(col, 's', existing)} END"
+        for col in _FACT_COLS
     )
 
 
@@ -211,6 +237,8 @@ def _row_to_conversation(row: sqlite3.Row) -> dict[str, Any]:
 def _row_to_message(r: sqlite3.Row, has_sources: bool = True) -> dict[str, Any]:
     files = _parse_json_field(r["files"], [])
     quoted = _parse_json_field(r["quoted"], None)
+    if quoted is not None:
+        quoted["is_self"] = _flag_from_db(r["quoted_is_self"])
     sources = _load_sources(r["sources"]) if has_sources else ["cache"]
     msg = {
         "id": r["id"],
@@ -540,6 +568,7 @@ class Archive:
                     thread_id TEXT,
                     mentions_me INTEGER,
                     mentions_all INTEGER,
+                    quoted_is_self INTEGER,
                     sources TEXT,
                     first_seen TEXT,
                     last_seen TEXT,
@@ -567,6 +596,7 @@ class Archive:
                     thread_id TEXT,
                     mentions_me INTEGER,
                     mentions_all INTEGER,
+                    quoted_is_self INTEGER,
                     last_seen TEXT,
                     PRIMARY KEY (channel, conversation_id, id)
                 )
@@ -585,7 +615,7 @@ class Archive:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN attachments TEXT")
                 if "thread_id" not in cols:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN thread_id TEXT")
-                for column in _MENTION_COLS:
+                for column in _FACT_COLS:
                     if column not in cols:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER")
 
@@ -1065,9 +1095,9 @@ class Archive:
                     if sv == dv and _messages_differ(s, d):
                         _record_version_conflict(target_id, s["id"], sv, failures, stats)
                     kept, other = d, s
-                facts = [other[c] if kept[c] is None and sv == dv else kept[c] for c in _MENTION_COLS]
+                facts = [_known_fact(c, kept, other) if sv == dv else kept[c] for c in _FACT_COLS]
                 conn.execute(
-                    f"UPDATE messages SET {sets}, mentions_me = ?, mentions_all = ?, sources = ?, first_seen = ?, last_seen = ? "
+                    f"UPDATE messages SET {sets}, mentions_me = ?, mentions_all = ?, quoted_is_self = ?, sources = ?, first_seen = ?, last_seen = ? "
                     "WHERE channel = ? AND conversation_id = ? AND id = ?",
                     [
                         *content,
@@ -1305,7 +1335,11 @@ class Archive:
             files_json = json.dumps(m.get("files") or [], ensure_ascii=False)
             attachments_json = json.dumps(m.get("attachments") or [], ensure_ascii=False)
             quoted_val = m.get("quoted")
-            quoted_json = json.dumps(quoted_val, ensure_ascii=False) if quoted_val else None
+            quoted_is_self = quoted_val.get("is_self") if quoted_val else None
+            quoted_json = (
+                json.dumps({k: v for k, v in quoted_val.items() if k != "is_self"}, ensure_ascii=False)
+                if quoted_val else None
+            )
             thread_id_val = m.get("thread_id")
             thread_id = str(thread_id_val) if thread_id_val is not None and str(thread_id_val) != "" else None
             already_seen = int(seen_this_import is not None and (cid, mid) in seen_this_import)
@@ -1315,6 +1349,7 @@ class Archive:
                 is_self, msg_type, text, version, deleted, edited,
                 files_json, quoted_json, source, already_seen, attachments_json, thread_id,
                 _flag_to_db(m.get("mentions_me")), _flag_to_db(m.get("mentions_all")),
+                _flag_to_db(quoted_is_self),
             )
             stage_rows.append(row)
 
@@ -1355,6 +1390,7 @@ class Archive:
                     thread_id TEXT,
                     mentions_me INTEGER,
                     mentions_all INTEGER,
+                    quoted_is_self INTEGER,
                     PRIMARY KEY (channel, conversation_id, id)
                 )
             """)
@@ -1364,11 +1400,11 @@ class Archive:
                 INSERT INTO _stage_messages (
                     channel, conversation_id, id, time, timestamp, sender_id, sender,
                     is_self, type, text, version, deleted, edited, files, quoted, source, seen_this_import, attachments, thread_id,
-                    mentions_me, mentions_all
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    mentions_me, mentions_all, quoted_is_self
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (channel, conversation_id, id) DO UPDATE SET
                     {", ".join(f"{col} = CASE WHEN excluded.version > _stage_messages.version THEN excluded.{col} ELSE _stage_messages.{col} END" for col in ("time", "timestamp", "sender_id", "sender", "is_self", "type", "text", "version", "deleted", "edited", "files", "quoted", "source", "thread_id"))},
-                    {", ".join(f"{col} = CASE WHEN excluded.version > _stage_messages.version THEN excluded.{col} ELSE COALESCE(_stage_messages.{col}, excluded.{col}) END" for col in _MENTION_COLS)},
+                    {", ".join(f"{col} = CASE WHEN excluded.version > _stage_messages.version THEN excluded.{col} ELSE {_known_fact_sql(col, '_stage_messages', 'excluded')} END" for col in _FACT_COLS)},
                     attachments = CASE
                         WHEN excluded.version > _stage_messages.version THEN excluded.attachments
                         WHEN excluded.files = _stage_messages.files THEN {_merge_attachments_sql("_stage_messages.attachments", "excluded.attachments")}
@@ -1415,12 +1451,12 @@ class Archive:
                 INSERT INTO messages (
                     channel, conversation_id, id, time, timestamp, sender_id, sender,
                     is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id,
-                    mentions_me, mentions_all, sources, first_seen, last_seen
+                    mentions_me, mentions_all, quoted_is_self, sources, first_seen, last_seen
                 )
                 SELECT
                     s.channel, s.conversation_id, s.id, s.time, s.timestamp, s.sender_id, s.sender,
                     s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
-                    s.mentions_me, s.mentions_all, json_array(s.source), ?, ?
+                    s.mentions_me, s.mentions_all, s.quoted_is_self, json_array(s.source), ?, ?
                 FROM _stage_messages s
                 LEFT JOIN messages m ON m.channel = s.channel AND m.conversation_id = s.conversation_id AND m.id = s.id
                 WHERE m.id IS NULL
@@ -1475,13 +1511,16 @@ class Archive:
                   AND (s.version < m.version OR (s.version = m.version AND NOT {_REREAD_OVERWRITES_SQL}))
             """, (now_iso,))
 
-            # A same-version row that kept its content (several sources) still gains the mention facts it did not know.
+            # A same-version row that kept its content (several sources) still gains the facts it did not know.
+            # So does a row whose version _migrate_teams_legacy_versions raised above the message's own: the cache only
+            # moves forward, so when it now presents a lower version than its own mirror holds, that is still its last reading.
             conn.execute(f"""
-                UPDATE messages AS m SET {", ".join(f"{col} = COALESCE(m.{col}, s.{col})" for col in _MENTION_COLS)}
+                UPDATE messages AS m SET {", ".join(f"{col} = {_known_fact_sql(col, 'm', 's')}" for col in _FACT_COLS)}
                 FROM _stage_messages s
+                LEFT JOIN cache_messages c ON c.channel = s.channel AND c.conversation_id = s.conversation_id AND c.id = s.id
                 WHERE m.channel = s.channel AND m.conversation_id = s.conversation_id AND m.id = s.id
-                  AND s.version = m.version
-                  AND ({" OR ".join(f"(m.{col} IS NULL AND s.{col} IS NOT NULL)" for col in _MENTION_COLS)})
+                  AND (s.version = m.version OR (s.source = 'cache' AND s.version < m.version AND c.version = m.version))
+                  AND ({" OR ".join(f"(m.{col} IS NULL AND s.{col} IS NOT NULL)" for col in _FACT_COLS)})
             """)
 
             # Backfill links from matching older cache rows without changing content or version.
@@ -1500,12 +1539,12 @@ class Archive:
                     INSERT INTO cache_messages (
                         channel, conversation_id, id, time, timestamp, sender_id, sender,
                         is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id,
-                        mentions_me, mentions_all, last_seen
+                        mentions_me, mentions_all, quoted_is_self, last_seen
                     )
                     SELECT
                         s.channel, s.conversation_id, s.id, s.time, s.timestamp, s.sender_id, s.sender,
                         s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
-                        s.mentions_me, s.mentions_all, ?
+                        s.mentions_me, s.mentions_all, s.quoted_is_self, ?
                     FROM _stage_messages s
                     LEFT JOIN cache_messages c ON c.channel = s.channel AND c.conversation_id = s.conversation_id AND c.id = s.id
                     WHERE c.id IS NULL
@@ -1634,7 +1673,7 @@ class Archive:
         """Query message ids of the given channel, keeping each conversation's candidates."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, mentions_me, mentions_all, sources FROM messages WHERE channel = ? AND id = ?",
+                "SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, mentions_me, mentions_all, quoted_is_self, sources FROM messages WHERE channel = ? AND id = ?",
                 (channel, message_id),
             )
             return [_row_to_message(row) for row in rows]
@@ -1650,7 +1689,7 @@ class Archive:
             r = conn.execute("""
                 SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self,
                        type, text, version, deleted, edited, files, attachments, quoted, thread_id,
-                       mentions_me, mentions_all
+                       mentions_me, mentions_all, quoted_is_self
                 FROM cache_messages
                 WHERE channel = ? AND conversation_id = ? AND id = ?
             """, (channel, conversation_id, message_id)).fetchone()
@@ -1698,7 +1737,7 @@ class Archive:
         query = f"""
             SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
                    m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id,
-                   m.mentions_me, m.mentions_all, m.sources,
+                   m.mentions_me, m.mentions_all, m.quoted_is_self, m.sources,
                    c.name AS conversation_name, c.is_group AS conversation_is_group
             FROM messages m
             LEFT JOIN conversations c
@@ -1853,7 +1892,7 @@ class Archive:
             select = f"""
                 SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
                        m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id,
-                   m.mentions_me, m.mentions_all, m.sources
+                   m.mentions_me, m.mentions_all, m.quoted_is_self, m.sources
                 FROM messages m{official_join}
                 WHERE {scope}
             """

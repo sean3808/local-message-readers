@@ -95,6 +95,8 @@ uv run teams-reader conversations
 
 按显示名称查询会话时，如果有多个一对一会话同名且 `last_time` 各自不同，`teams-reader` 会自动选取最新的一条，并把其余候选列在 `alternatives`（`[{id, last_time}]`）；如果其中包含群组或有两个 `last_time` 相同，仍会返回错误并列出各个 `id` 供指定。
 
+每条 Teams 消息都有 `mentions_me`（有人点名提及你）和 `mentions_all`（有人提及所有人），`quoted.is_self` 则表示被引用的话是不是你说的：值为 `true`、`false`，无法判断时为 `null`。官方导出文件不含提及数据，所以只来自导出文件的旧消息，两个提及字段都是 `null`，这不代表没有人提及你。
+
 ### 4. LINE：第一次同步
 
 请在 LINE 桌面版开着、已登录的情况下，运行一次：

@@ -95,6 +95,8 @@ If the profile folder is not in the standard place, set `profile_dir` in `%LOCAL
 
 When looking up a conversation by display name, if multiple 1:1 conversations share that name with distinct `last_time` values, `teams-reader` picks the newest one and lists the others under `alternatives` (`[{id, last_time}]`); if any candidate is a group or two tie on `last_time`, it returns an error listing each `id` so you can pick one.
 
+Every Teams message has `mentions_me` (someone mentioned you personally) and `mentions_all` (someone mentioned everyone), and `quoted.is_self` says whether the quoted words are yours: `true`, `false`, or `null` when it cannot be determined. The official export contains no mention data, so older messages known only from an export have `null` for both mention fields; that does not mean nobody mentioned you.
+
 ### 4. LINE: first sync
 
 With LINE Desktop open and logged in once, run:

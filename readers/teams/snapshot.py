@@ -21,6 +21,7 @@ from readers.settings import get_path_setting
 from readers.snapshot_dir import remove_snapshot_dir
 from readers.teams.identity import resolve_self_id
 from readers.teams.normalizer import (
+    _clean_str,
     _iso_from_ms,
     derive_conversation_name,
     derive_is_group,
@@ -198,6 +199,18 @@ def _copy_cache_snapshot(profile_dir: Path, cache_dir: str) -> tuple[Path, Path 
     return leveldb, blob if blob.exists() else None
 
 
+def _own_id_in_cache(records: dict[Any, Any]) -> str | None:
+    """The user's Teams id: the sender of the messages that the cache marks as sent by the current user."""
+    for r in records.values():
+        msg_map = r.value.get("messageMap")
+        for m in msg_map.values() if isinstance(msg_map, dict) else ():
+            if isinstance(m, dict) and m.get("isSentByCurrentUser") is True:
+                own_id = _clean_str(m.get("creator"))
+                if own_id:
+                    return own_id
+    return None
+
+
 def _normalize_replychains(
     records: dict[Any, Any],
     failures: list[str],
@@ -206,7 +219,8 @@ def _normalize_replychains(
     unreadable: set[Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Normalize the messages of all chains. Conversations that lost a message are added to `unreadable`."""
-    self_id = resolve_self_id()
+    # Known before the first message is normalized, so that all of them are judged with the same identity
+    self_id = resolve_self_id(_own_id_in_cache(records))
     messages = []
     for k, r in records.items():
         seq = getattr(r, "ldb_seq_no", "unknown")

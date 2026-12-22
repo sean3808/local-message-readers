@@ -76,9 +76,8 @@ def test_cli_outputs_archived_attachment(tmp_path, command):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     message = json.loads(proc.stdout)['messages'][0]
     assert message['files'] == ['x']
-    # Unknown until teams-reader reads mentions (#67)
-    assert message['mentions_me'] is None
-    assert message['mentions_all'] is None
+    assert message['mentions_me'] is False
+    assert message['mentions_all'] is False
     assert message['attachments'] == [{'name': 'x', 'url': 'https://1drv.ms/x'}]
 
 

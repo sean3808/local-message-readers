@@ -209,8 +209,11 @@ def _html_to_text(content: str) -> str:
 def normalize_html_content(
     content_raw: str | bytes | None,
     degraded: list[str] | None = None,
-) -> tuple[str, dict[str, str] | None]:
+    self_id: str | None = None,
+) -> tuple[str, dict[str, Any] | None]:
     """Normalize Teams HTML content to plain text and extract the quote/forward structure.
+
+    self_id: the user's own id, compared with the quoted author's id; `is_self` is None when either is unknown.
 
     degraded: when a field cannot be decoded and falls back to a default, the field name is appended (never the record content).
     """
@@ -231,13 +234,17 @@ def normalize_html_content(
 
         # Extract the original author (never inferred, and never the literal "Display Name")
         author = ""
+        quote_is_self: bool | None = None
         strong_match = re.search(
-            r'<strong[^>]*itemprop="mri"[^>]*>(.*?)</strong>', bq_inner, flags=re.DOTALL | re.IGNORECASE
+            r'(<strong[^>]*itemprop="mri"[^>]*>)(.*?)</strong>', bq_inner, flags=re.DOTALL | re.IGNORECASE
         )
         if strong_match:
-            cand = re.sub(r"<[^>]+>", "", strong_match.group(1)).strip()
+            cand = re.sub(r"<[^>]+>", "", strong_match.group(2)).strip()
             if cand and cand != "Display Name":
                 author = cand
+            author_id = re.search(r'\bitemid="([^"]+)"', strong_match.group(1), flags=re.IGNORECASE)
+            if author_id and self_id:
+                quote_is_self = author_id.group(1).casefold() == self_id.casefold()
 
         # Extract the original time (itemprop="time" or span itemid)
         time_iso = ""
@@ -272,6 +279,7 @@ def normalize_html_content(
             "author": author,
             "time": time_iso,
             "text": quote_text,
+            "is_self": quote_is_self,
         }
 
         hdr = []
@@ -320,10 +328,48 @@ def _is_valid(val: Any) -> bool:
     return bool(val)
 
 
+def _read_mentions(m: dict[str, Any], self_id: str | None) -> tuple[bool | None, bool | None]:
+    """Whether a cached message mentions the user, and everyone, from its `mentions` property.
+
+    The property is a JSON list (empty, or the JSON string "null", when nobody is mentioned); the body only has names.
+    Raises ValueError when the data does not have that shape.
+    """
+    props = m.get("properties") or {}
+    if not isinstance(props, dict):
+        return None, None  # Reported by _normalize_body
+    raw = props.get("mentions")
+    entries = [] if raw is None else json.loads(_v8_str(raw))
+    if entries == "null":
+        entries = []
+    if not isinstance(entries, list):
+        raise ValueError("mentions is not a list")
+    if not entries:
+        own_body = re.sub(
+            r"<blockquote.*?</blockquote>", "", _v8_str(m.get("content") or ""), flags=re.DOTALL | re.IGNORECASE
+        )
+        if 'itemtype="http://schema.skype.com/Mention"' in own_body:
+            return None, None  # Someone is mentioned, but nothing says who
+        return False, False
+    everyone = False
+    person_ids: set[str] = set()
+    for entry in entries:
+        kind = entry.get("mentionType") if isinstance(entry, dict) else None
+        if kind == "everyone":
+            everyone = True
+        elif kind == "person" and isinstance(entry.get("mri"), str) and entry["mri"]:
+            person_ids.add(entry["mri"].casefold())
+        else:
+            raise ValueError("a mention names neither a person nor everyone")
+    if person_ids and not self_id:
+        return None, everyone
+    return bool(self_id) and self_id.casefold() in person_ids, everyone
+
+
 def _normalize_body(
     m: dict[str, Any],
     skypeeditedid: Any,
     msg_type_raw: str,
+    self_id: str | None,
     degraded: list[str] | None = None,
 ) -> dict[str, Any]:
     """Content determination shared by both sources: deleted/edited flags, attachment names, type, and text / quote."""
@@ -383,7 +429,7 @@ def _normalize_body(
         text = normalize_system_event(msg_type_raw, raw_content)
         quoted = None
     else:
-        text, quoted = normalize_html_content(raw_content, degraded)
+        text, quoted = normalize_html_content(raw_content, degraded, self_id)
 
     return {
         "type": "system" if is_system else "text",
@@ -436,12 +482,21 @@ def normalize_teams_message(
     if sender == "Display Name":
         sender = ""
     flag = m.get("isSentByCurrentUser")
-    configured_id = resolve_self_id() if self_id is _UNSET else self_id
+    own_id = resolve_self_id() if self_id is _UNSET else self_id
+    own_id = own_id if isinstance(own_id, str) else None
     is_self = flag if isinstance(flag, bool) else bool(
-        isinstance(configured_id, str) and sender_id and sender_id.casefold() == configured_id.casefold()
+        own_id and sender_id and sender_id.casefold() == own_id.casefold()
     )
 
-    body = _normalize_body(m, m.get("skypeeditedid"), str(m.get("messageType") or ""), degraded)
+    body = _normalize_body(m, m.get("skypeeditedid"), str(m.get("messageType") or ""), own_id, degraded)
+
+    mentions_me: bool | None = None
+    mentions_all: bool | None = None
+    try:
+        mentions_me, mentions_all = _read_mentions(m, own_id)
+    except ValueError:
+        if degraded is not None:
+            degraded.append("mentions")
 
     version = resolve_version(m.get("version"), ts, ldb_seq_no)
 
@@ -453,6 +508,8 @@ def normalize_teams_message(
         "sender_id": sender_id,
         "sender": sender,
         "is_self": is_self,
+        "mentions_me": mentions_me,
+        "mentions_all": mentions_all,
         "type": body["type"],
         "text": body["text"],
         "version": version,
@@ -563,6 +620,7 @@ def normalize_teams_export_message(
         m,
         props.get("skypeeditedid") or m.get("skypeeditedid"),
         str(m.get("messagetype") or m.get("messageType") or ""),
+        user_id,
         degraded,
     )
 
@@ -574,6 +632,9 @@ def normalize_teams_export_message(
         "sender_id": sender_id,
         "sender": sender,
         "is_self": is_self,
+        # The export has no mention data: the body shows a name, not who or how many people it stands for
+        "mentions_me": None,
+        "mentions_all": None,
         "type": body["type"],
         "text": body["text"],
         "version": version,
