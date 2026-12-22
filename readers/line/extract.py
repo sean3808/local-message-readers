@@ -57,6 +57,10 @@ def format_line_time(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="milliseconds")
 
 
+def content_type_name(content_type: int) -> str:
+    return _CONTENT_TYPE_NAMES.get(content_type, f"type_{content_type}")
+
+
 def ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
     """Convert millisecond epoch time to (local ISO 8601 string, seconds float)."""
     if ts_ms is None or ts_ms <= 0:
@@ -215,7 +219,7 @@ def _normalize_content(
     raw_text: str | None,
     raw_metadata: str | None,
 ) -> tuple[str, str, list[str]]:
-    msg_type = _CONTENT_TYPE_NAMES.get(content_type, f"type_{content_type}")
+    msg_type = content_type_name(content_type)
     raw = raw_text or ""
     if msg_type == "text":
         return "text", raw, []
@@ -503,6 +507,19 @@ def _extract_folders(conn: Any, tables: set[str]) -> tuple[dict[str, list[str]],
             continue
         folders[name] = list(dict.fromkeys(chat_ids))
     return folders, None
+
+
+def read_message_row(conn: Any, conversation_id: str, message_id: str) -> Any | None:
+    """The row of one message of a conversation (thread replies belong to the parent room), or None."""
+    thread_parents = _read_thread_parents(conn, _existing_tables(conn))
+    rows = conn.execute(
+        "SELECT _chatId, _createdTime, _contentType, _contentMetadata, _contentInfo FROM _message WHERE _id = ?",
+        (message_id,),
+    )
+    return next(
+        (r for r in rows if thread_parents.get(str(r["_chatId"]), str(r["_chatId"])) == conversation_id),
+        None,
+    )
 
 
 def read_line_data(conn: Any) -> LineSnapshotData:

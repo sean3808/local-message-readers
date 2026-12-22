@@ -14,7 +14,10 @@ from readers.archive_cli import (
     execute_archive_query,
     validate_query_args,
 )
+from readers.line.db import open_line_snapshot, resolve_line_db_path
+from readers.line.download import check_line_dest_dir, download_message
 from readers.line.extract import format_line_time
+from readers.line.keycache import get_line_key_cache_path
 from readers.line.sync import LineRefreshError, refresh_line
 from readers.refresh import validate_refresh_flags
 from readers.settings import get_setting
@@ -55,6 +58,15 @@ def _parser() -> argparse.ArgumentParser:
 
     sub = p.add_subparsers(dest="cmd", required=True)
     add_archive_query_subcommands(sub, parents=[sub_common], incremental_recent=True, include_folder_flag=True)
+
+    d = sub.add_parser(
+        "download",
+        parents=[sub_common],
+        help="Copy the file that LINE Desktop saved on this computer for a message",
+    )
+    d.add_argument("message_id", metavar="message-id", help="Message id as reported by messages")
+    d.add_argument("--conversation", required=True, help="Conversation name or id")
+    d.add_argument("--to", required=True, dest="to_dir", help="Existing destination directory")
     return p
 
 
@@ -73,14 +85,24 @@ def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any]
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     validate_query_args(args)
+    if args.cmd == "download":
+        check_line_dest_dir(args.to_dir)
     archive, refresh, failures = _open_and_refresh(args)
     try:
-        result = _query(args, archive)
+        result = _download(args, archive, failures) if args.cmd == "download" else _query(args, archive)
     except AmbiguousConversation as exc:
         result = {"error": str(exc), "alternatives": exc.alternatives}
     except ValueError as exc:
         result = {"error": str(exc)}
     return {**result, "refresh": refresh, "failures": failures}
+
+
+def _download(args: argparse.Namespace, archive: Archive, failures: list[str]) -> dict[str, Any]:
+    """Look the message up in a fresh snapshot: the Archive does not store where its file was saved."""
+    conversation = _resolve_conversation(archive, args.conversation)
+    cache_path = get_line_key_cache_path(archive.db_path)
+    with open_line_snapshot(resolve_line_db_path(args.db_path), cache_path=cache_path, failures=failures) as conn:
+        return download_message(conn, conversation, args.message_id, args.to_dir)
 
 
 def _query(args: argparse.Namespace, archive: Archive) -> dict[str, Any]:
@@ -133,7 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         configure_settings(args.settings)
         result = _run(args)
-        code = int("error" in result)
+        if "items" in result:
+            code = int(not any(i["status"] == "resolved" for i in result["items"]))
+        else:
+            code = int("error" in result)
     except LineRefreshError as e:
         result = {"error": str(e), "refresh": e.refresh, "failures": e.failures}
         code = 1

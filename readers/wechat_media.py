@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import sqlite3
 import stat
@@ -11,27 +10,32 @@ from pathlib import Path
 
 from wechat_cli.core.messages import _parse_message_content, _parse_xml_root, _split_msg_type
 
-REASON_RESOLVED = "resolved"
+from readers.safe_copy import (
+    REASON_FILE_MISSING,
+    REASON_RESOLVED,  # noqa: F401 - part of this module's reason codes
+    REASON_SOURCE_CHANGED,  # noqa: F401 - part of this module's reason codes
+    REASON_SYMLINK_REJECTED,
+    REASON_UNSUPPORTED_MESSAGE_TYPE,
+    check_dest_dir,
+    norm_compare_path,  # noqa: F401 - imported from here by callers
+)
+from readers.safe_copy import copy_verified as _copy_verified
+from readers.safe_copy import hash_file as _hash_file
+from readers.safe_copy import is_inside_root as _is_inside_root
+from readers.safe_copy import is_reparse_or_symlink as _is_reparse_or_symlink
+from readers.safe_copy import is_safe_component as _is_safe_component
+from readers.safe_copy import item as _item
+
 REASON_HARDLINK_DB_UNAVAILABLE = "hardlink_db_unavailable"
 REASON_NO_MD5_IN_MESSAGE = "no_md5_in_message"
 REASON_NO_HARDLINK_ROW = "no_hardlink_row"
-REASON_FILE_MISSING = "file_missing"
-REASON_SOURCE_CHANGED = "source_changed_during_copy"
-REASON_SYMLINK_REJECTED = "symlink_rejected"
 REASON_PATH_OUTSIDE_MSG_ROOT = "path_outside_msg_root"
 REASON_DIR2ID_UNRESOLVED = "dir2id_unresolved"
 REASON_MULTIPLE_DISTINCT_FILES = "multiple_distinct_files"
 REASON_ENCRYPTED_IMAGE = "encrypted_or_unrecognized_image"
-REASON_UNSUPPORTED_MESSAGE_TYPE = "unsupported_message_type"
 REASON_MALFORMED_XML = "malformed_message_xml"
 
 _XML_LEAD_JUNK = "\ufeff \t\r\n"
-_REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-_CHUNK_SIZE = 1024 * 1024
-
-
-def _item(kind: str | None, status: str, reason: str, **extra: object) -> dict[str, object]:
-    return {"kind": kind, "status": status, "reason": reason, **extra}
 
 
 def _detect_image_suffix(header: bytes) -> str | None:
@@ -46,73 +50,13 @@ def _detect_image_suffix(header: bytes) -> str | None:
     return None
 
 
-def _is_safe_component(part: str | None) -> bool:
-    if not part or not isinstance(part, str):
-        return False
-    if part in (".", ".."):
-        return False
-    if "/" in part or "\\" in part or ":" in part or "\x00" in part:
-        return False
-    return os.path.splitdrive(part)[0] == ""
-
-
-def norm_compare_path(path: str) -> str:
-    """Normalize a path for safe prefix/containment comparison on Windows (stripping \\\\?\\ prefixes)."""
-    real = os.path.realpath(path)
-    if real.upper().startswith("\\\\?\\UNC\\"):
-        real = "\\\\" + real[8:]
-    elif real.startswith("\\\\?\\"):
-        real = real[4:]
-    return os.path.normcase(real)
-
-
-def _is_inside_root(candidate: str, root: str) -> bool:
-    norm_root = norm_compare_path(root)
-    norm_cand = norm_compare_path(candidate)
-    try:
-        common = os.path.commonpath([norm_root, norm_cand])
-    except ValueError:
-        return False
-    return common == norm_root and norm_cand != norm_root
-
-
 def validate_dest_dir(db_dir: str, dest_dir: str) -> str:
     """Validate dest_dir is an existing directory outside the WeChat account folder, returning msg_root."""
-    if not os.path.isdir(dest_dir):
-        raise ValueError(f"Destination is not an existing directory: {dest_dir}")
     db_dir_norm = os.path.normpath(db_dir)
     account_root = os.path.dirname(db_dir_norm)
     msg_root = os.path.join(account_root, "msg")
-    protected_roots = [account_root, db_dir_norm, msg_root]
-    for parent in (account_root, msg_root):
-        if os.path.isdir(parent):
-            try:
-                with os.scandir(parent) as entries:
-                    for entry in entries:
-                        try:
-                            st = os.lstat(entry.path)
-                        except OSError:
-                            continue
-                        if _is_reparse_or_symlink(st):
-                            protected_roots.append(os.path.realpath(entry.path))
-            except OSError:
-                pass
-    norm_dest = norm_compare_path(dest_dir)
-    for root in protected_roots:
-        norm_root = norm_compare_path(root)
-        try:
-            common = os.path.commonpath([norm_root, norm_dest])
-        except ValueError:
-            common = ""
-        if common == norm_root:
-            raise ValueError("Destination must not be inside the WeChat account folder")
+    check_dest_dir(dest_dir, [account_root, db_dir_norm, msg_root], [account_root, msg_root], "WeChat account folder")
     return msg_root
-
-
-def _is_reparse_or_symlink(st: os.stat_result) -> bool:
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_ATTR)
 
 
 def _validate_candidate_path(msg_root: str, parts: list[str]) -> tuple[str | None, str | None]:
@@ -138,77 +82,6 @@ def _validate_candidate_path(msg_root: str, parts: list[str]) -> tuple[str | Non
     if last_st is None or not stat.S_ISREG(last_st.st_mode):
         return None, REASON_FILE_MISSING
     return candidate, None
-
-
-def _hash_file(path: str) -> tuple[str, bytes]:
-    hasher = hashlib.sha256()
-    header = b""
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(_CHUNK_SIZE)
-            if not chunk:
-                break
-            if len(header) < 12:
-                header += chunk[: 12 - len(header)]
-            hasher.update(chunk)
-    return hasher.hexdigest(), header
-
-
-def _open_unique_dest(dest_dir: str, dest_name: str):
-    if not _is_safe_component(dest_name):
-        raise ValueError(f"Unsafe destination filename: {dest_name}")
-    original = Path(dest_name)
-    number = 0
-    while True:
-        candidate_name = original.name if number == 0 else f"{original.stem} ({number}){original.suffix}"
-        dest_path = os.path.join(dest_dir, candidate_name)
-        if not _is_inside_root(dest_path, dest_dir):
-            raise ValueError(f"Destination escapes --to directory: {candidate_name}")
-        try:
-            return candidate_name, dest_path, open(dest_path, "xb")
-        except FileExistsError:
-            number += 1
-
-
-def _copy_verified(kind: str, src_path: str, dest_dir: str, dest_name: str, expected_digest: str) -> dict[str, object]:
-    dest_path: str | None = None
-    committed = False
-    try:
-        stat_before = os.stat(src_path)
-        actual_name, dest_path, dst_f = _open_unique_dest(dest_dir, dest_name)
-        copy_hasher = hashlib.sha256()
-        total_bytes = 0
-        with dst_f, open(src_path, "rb") as src_f:
-            fstat_before = os.fstat(src_f.fileno())
-            while True:
-                chunk = src_f.read(_CHUNK_SIZE)
-                if not chunk:
-                    break
-                dst_f.write(chunk)
-                copy_hasher.update(chunk)
-                total_bytes += len(chunk)
-            fstat_after = os.fstat(src_f.fileno())
-        stat_after = os.stat(src_path)
-
-        stat_ok = (stat_before.st_size, stat_before.st_mtime_ns) == (stat_after.st_size, stat_after.st_mtime_ns)
-        fstat_ok = (fstat_before.st_size, fstat_before.st_mtime_ns) == (fstat_after.st_size, fstat_after.st_mtime_ns)
-        digest_ok = copy_hasher.hexdigest() == expected_digest
-        if stat_ok and fstat_ok and digest_ok:
-            committed = True
-            return _item(
-                kind,
-                "resolved",
-                REASON_RESOLVED,
-                name=actual_name,
-                path=dest_path,
-                size=total_bytes,
-            )
-    except Exception:  # noqa: BLE001
-        pass
-    finally:
-        if not committed and dest_path and os.path.exists(dest_path):
-            os.unlink(dest_path)
-    return _item(kind, "not_found", REASON_SOURCE_CHANGED)
 
 
 def _resolve_group(
