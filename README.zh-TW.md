@@ -108,6 +108,8 @@ uv run line-reader conversations
 
 LINE 的 `recent` 會從嚴格晚於 `--since` 的最早訊息開始，並保留分頁邊界上同一時間的所有訊息。要繼續讀取，原樣傳回最後一筆 `time`。更新不完整或失敗時，保留原本的游標，直到下一次成功更新。更新失敗後可用 `--no-refresh` 查詢已封存的紀錄。`recent` 依發送時間查詢，若事後補進的訊息時間在游標當下或更早，須從更早的時間重查。同名對話請從錯誤的 `alternatives` 清單選擇 ID。
 
+每則 LINE 訊息都有 `mentions_me`（有人指名提及你）與 `mentions_all`（有人提及所有人）：值為 `true`、`false`，無法判斷時為 `null`。在 OpenChat 會以你在該社群的成員 ID 判斷。
+
 ### 5. Teams：下載附件（第一次登入）
 
 訊息 JSON 會列出每個附件的 `name` 與 `url`。要下載檔案，執行：

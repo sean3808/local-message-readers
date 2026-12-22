@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### New
+
+- **`line-reader` says whether a message mentions the user or everyone.** Every message in `messages`, `search` and `recent` has `mentions_me` and `mentions_all`: `true`, `false`, or `null` when it cannot be determined. A mention of everyone does not set `mentions_me`, and in OpenChat the user is recognised by the member id of that community. Malformed mention data is reported in `failures` and the message is kept. The next refresh fills messages already in the Archive, as long as LINE Desktop still holds them. `teams-reader` emits both fields as `null` for now. The first command that opens an existing Archive adds the storage by itself; until then `teams-reader download --no-refresh`, `reconcile` and the one-time repair commands, which do not upgrade the Archive, ask for a normal command first (#66).
+
 ### Fixes
 
 - **A Teams or LINE refresh that could not read a conversation completely now says which one, and still returns what the Archive holds.** `refresh.status` is `partial` when a conversation was skipped or a message in it could not be read, and the new `refresh.stale_conversations` lists `[{id, name, last_synced_at}]`, where `last_synced_at` is the last time that conversation was read completely (`null` when unknown, which includes every conversation until its first complete read by this version). `refresh.current_up_to` keeps its previous value. Before, Teams reported `ok` and moved `current_up_to` forward, so the skipped conversation looked up to date. LINE reported `partial` but hid the conversation from `conversations`, `search` and `recent`, and `messages <conversation>` failed; those commands now return its archived messages, and it counts in `folder.in_archive`. After a partial refresh keep the previous `--since` (#20).
