@@ -4,10 +4,13 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Query output moved.** The skill now writes to `%LOCALAPPDATA%\local-message-readers\query-output\` instead of `<repo>/fixtures/local/`. It holds chat content that you may delete at any time. Update permission rules or scripts that expect the old folder. The skill no longer needs to know where the clone is, and no longer runs the readers from it when they are not installed (#78).
+
 ### New
 
 - **The `message-reader` skill ships with the installed readers.** `uv tool install` now includes the skill, and the new command `message-reader-skill-path` prints its folder. Link your agent's skills folder to that path and a `uv tool install --reinstall` updates the skill together with the readers. Installing creates no link, and an existing link to `<repo>/skills/message-reader` keeps working but still follows the clone; to switch, remove the link and create it again (see the README). A copy of the skill made by hand can be replaced by the link (#78).
-- **Query output moved.** The skill now writes to `%LOCALAPPDATA%\local-message-readers\query-output\` instead of `<repo>/fixtures/local/`. It holds chat content that you may delete at any time. Update permission rules or scripts that expect the old folder. The skill no longer needs to know where the clone is, and no longer runs the readers from it when they are not installed (#78).
 
 ## [0.5.0] - 2026-12-22
 

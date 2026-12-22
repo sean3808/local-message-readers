@@ -163,6 +163,7 @@ Teams 會清掉舊的快取，所以封存值得備份。每週的排程會刷�
 - **Claude Code：** 在你要使用它的專案或使用者目錄的 skills 資料夾裡建立連結：
 
   ```powershell
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   New-Item -ItemType Junction -Path "<專案或你的使用者資料夾>\.claude\skills\message-reader" -Target (message-reader-skill-path)
   ```
 

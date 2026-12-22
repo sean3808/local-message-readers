@@ -46,7 +46,7 @@ def test_missing_skill_is_an_error(tmp_path: Path, capsys: pytest.CaptureFixture
 
 
 def git(repo: Path, *args: str) -> None:
-    identity = ["-c", "user.name=Invented", "-c", "user.email=invented@example.com", "-c", "core.autocrlf=true"]
+    identity = ["-c", "user.name=Invented", "-c", "user.email=invented@example.com"]
     subprocess.run(["git", "-C", str(repo), *identity, *args], check=True, capture_output=True)
 
 
@@ -59,6 +59,7 @@ def release(tmp_path: Path) -> tuple[Path, Path]:
     (skill / "SKILL.md").write_bytes(b"main\r\nfile\r\n")
     (skill / "references" / "maintenance.md").write_bytes(b"reference\r\n")
     git(repo, "init", "-q")
+    git(repo, "config", "core.autocrlf", "true")  # the check's own git calls read it too
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "invented")
     installed = tmp_path / "installed"
@@ -100,4 +101,5 @@ def test_check_fails_when_the_checkout_skill_differs_from_head(release: tuple[Pa
     (repo / "skills" / "message-reader" / name).write_bytes(b"edited\r\n")
     (installed / name).write_bytes(b"edited\r\n")
     result = check(repo, installed)
-    assert result.returncode == 1 and name in result.stderr
+    assert result.returncode == 1
+    assert f"differs from HEAD in the checkout: skills/message-reader/{name}" in result.stderr

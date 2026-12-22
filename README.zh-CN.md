@@ -163,6 +163,7 @@ Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会�
 - **Claude Code：** 在你要使用它的项目或用户目录的 skills 文件夹里创建链接：
 
   ```powershell
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   New-Item -ItemType Junction -Path "<项目或你的用户文件夹>\.claude\skills\message-reader" -Target (message-reader-skill-path)
   ```
 

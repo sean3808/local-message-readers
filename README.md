@@ -163,6 +163,7 @@ The skill in `skills/message-reader/` teaches an agent to query WeChat, Teams, a
 - **Claude Code:** create a link to it in the skills folder of the project or user profile where you want to use it:
 
   ```powershell
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   New-Item -ItemType Junction -Path "<project or your user folder>\.claude\skills\message-reader" -Target (message-reader-skill-path)
   ```
 
