@@ -5,9 +5,18 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from readers.archive import Archive
 from readers.teams.snapshot import UNKNOWN_KEY, ingest_cache
+
+
+@pytest.fixture(autouse=True)
+def opened_database(monkeypatch) -> None:
+    """The loaders are replaced in these tests, so what is opened for them holds nothing."""
+    monkeypatch.setattr("readers.teams.snapshot.WrappedIndexDB", MagicMock())
 
 
 def _profile(tmp_path: Path) -> Path:
@@ -61,7 +70,7 @@ def test_ingest_cache_excludes_conversation_with_failed_key(tmp_path: Path, monk
         },
     )
 
-    def fake_load_replychains(_leveldb, _blob, failures=None, failed_keys=None):
+    def fake_load_replychains(_db, failures=None, failed_keys=None):
         assert failures is not None
         assert failed_keys is not None
         failures.append("Could not parse record: store='replychains', key='('stale', 'chain')': deserialization failed")
@@ -111,7 +120,7 @@ def test_tainted_ingest_leaves_existing_archived_message_unchanged(tmp_path: Pat
     assert before_msg is not None and before_msg[0] == "archived text" and before_msg[1] == 200
     assert before_cache == before_msg
 
-    def tainted_load(_leveldb, _blob, failures=None, failed_keys=None):
+    def tainted_load(_db, failures=None, failed_keys=None):
         assert failures is not None and failed_keys is not None
         failures.append("Could not parse record: store='replychains', key='('stale', 'chain')': deserialization failed")
         failed_keys.add(("stale", "chain"))
@@ -144,7 +153,7 @@ def test_ingest_cache_unknown_key_aborts_messages_and_keeps_conversations(tmp_pa
         lambda *_args, **_kwargs: {"ok": _conv_record("ok", "OK Chat")},
     )
 
-    def unknown_key_load(_leveldb, _blob, failures=None, failed_keys=None):
+    def unknown_key_load(_db, failures=None, failed_keys=None):
         assert failures is not None and failed_keys is not None
         failures.append("Could not parse record: store='replychains', key='<unknown>': deserialization failed")
         failed_keys.add(UNKNOWN_KEY)

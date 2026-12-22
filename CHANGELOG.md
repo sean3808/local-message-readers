@@ -13,6 +13,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 - **The `message-reader` skill ships with the installed readers.** `uv tool install` now includes the skill, and the new command `message-reader-skill-path` prints its folder. Link your agent's skills folder to that path and a `uv tool install --reinstall` updates the skill together with the readers. Installing creates no link, and an existing link to `<repo>/skills/message-reader` keeps working but still follows the clone; to switch, remove the link and create it again (see the README). A copy of the skill made by hand can be replaced by the link (#78).
 - **`line-reader download` copies files that LINE Desktop has saved on this computer.** `download <message-id> --conversation <conversation> --to <dir>` returns the same item shape as `wechat-reader download` and never overwrites a file. It covers files the user saved or sent from this computer, and images the user saved. A copy whose size differs from the original, or whose original size is unknown, is refused. Paths on network drives and links are not read, and nothing is fetched from LINE's servers (#26).
 
+### Fixes
+
+- **A Teams refresh is faster.** It opened its copy of the Teams cache twice, once for conversations and once for messages, and each open read the whole database. It now opens the copy once for both (#11).
+
 ## [0.5.0] - 2026-12-22
 
 ### New
