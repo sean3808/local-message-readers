@@ -22,7 +22,7 @@ Teams keeps only a rolling window of recent messages in its cache, and LINE Desk
 - **Read only.** There is no function that sends, edits or deletes a message.
 - **Teams personal accounts only.** Messages of a company or school work account cannot be read.
 - **Only what is already on this computer.** If the desktop app was closed or logged out for a while, the messages from that time are not fetched for you. Sync the chat history between your phone and the desktop app first. The readers cannot tell whether the data is complete, so compare the newest message with your phone when it matters.
-- **Not supported:** some WeChat call states, encrypted WeChat 4.x `.dat` images (`wechat-reader download` reports `encrypted_unsupported` rather than decrypting them), and LINE media/file download.
+- **Not supported:** some WeChat call states, encrypted WeChat 4.x `.dat` images (`wechat-reader download` reports `encrypted_unsupported` rather than decrypting them), and most LINE media: `line-reader download` copies only files you saved or sent from this computer and images you saved (see step 4).
 - **Unofficial.** This project is not affiliated with or endorsed by WeChat, LINE or Microsoft.
 - **Platform terms.** The LINE and WeChat keys are read from the memory of the running application, which may conflict with the platform's terms of use.
 - **Other people's messages.** What an agent reads, including messages written by others, enters the AI model's context. Consider whether they would consent.
@@ -115,6 +115,14 @@ A LINE message that quotes another carries `quoted` with the original's `author`
 LINE `recent` returns the oldest messages strictly after `--since` and keeps all messages tied at the page boundary. To continue, pass the last `time` unchanged. If a refresh is partial or failed, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. `recent` uses send times, so messages added to the archive at or before the cursor require a read from an earlier time. If a name matches multiple conversations, use an ID from the error's `alternatives` list.
 
 Every LINE message has `mentions_me` (someone mentioned you personally) and `mentions_all` (someone mentioned everyone): `true`, `false`, or `null` when it cannot be determined. In OpenChat your own member id in that community is used.
+
+To copy a file or image out of a message, run:
+
+```powershell
+uv run line-reader download <message-id> --conversation <conversation> --to <target folder>
+```
+
+It copies what LINE Desktop has saved on this computer: files you saved or sent from this computer, and images you saved. Nothing is fetched from LINE's servers. It does not copy files never downloaded here (save the file in LINE Desktop and try again), any other image, video or audio message, LINE's encrypted cached media, or anything on network or mapped drives or behind links. A copy whose size differs from the original, or whose original size is unknown, is refused. `<target folder>` must exist and be outside LINE's data folder, and existing files are never overwritten.
 
 ### 5. Teams: download attachments (first sign-in)
 
