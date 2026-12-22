@@ -64,7 +64,7 @@ jobs:
         shell: pwsh
         run: |
           $bin = (uv tool dir --bin).Trim()
-          foreach ($name in 'teams-reader', 'wechat-reader') {
+          foreach ($name in 'teams-reader', 'wechat-reader', 'line-reader') {
             & (Join-Path $bin "$name.exe") --help | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "$name --help exited with $LASTEXITCODE" }
           }

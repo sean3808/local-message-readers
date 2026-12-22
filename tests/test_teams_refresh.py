@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from readers.archive import Archive
 from readers.teams.snapshot import ingest_cache
+from tests.test_teams_resilience import run_cli
 
 CONV_ID = "19:refresh_conv@thread.v2"
 
@@ -166,6 +167,36 @@ def test_quoted_preview_keeps_link_target_and_is_searchable(tmp_path: Path) -> N
     hits, _ = arc.search_messages("teams", "example.com/x")
     assert [h["id"] for h in hits] == ["m1"]
     assert hits[0]["hit_in_quote"] is True
+
+
+def test_hit_in_quote_is_true_only_when_the_body_lacks_the_keyword(tmp_path: Path) -> None:
+    """`text` embeds the quote line, so the message's own words must be told apart from it."""
+    def reply(body: str) -> str:
+        return (
+            '<p>FYI</p><blockquote itemtype="http://schema.skype.com/Reply"><strong itemprop="mri">Bob</strong>'
+            '<span itemprop="time" itemid="1780000000000"></span>'
+            '<p itemprop="preview">Crane &amp;amp;&nbsp; <a href="https://example.com/x">plan</a></p></blockquote>'
+            f"<p>{body}</p>"
+        )
+
+    arc_path = tmp_path / "arc.db"
+    arc = Archive(db_path=arc_path)
+    mm = {"m1": _msg("m1", reply("go ahead")), "m2": _msg("m2", reply("the crane is gone"))}
+    with patch("readers.teams.snapshot.WrappedIndexDB", _fake_wrapped(True, mm)):
+        ingest_cache(arc, _profile(tmp_path))
+
+    code, out = run_cli("search", "crane", "--no-refresh", archive_path=arc_path)
+    assert code == 0
+    hits = {m["id"]: m for m in out["messages"]}
+    # The fixture reached the state: both quote the keyword, and both embed the quote line in `text`
+    assert all("Crane" in m["quoted"]["text"] and "> [Bob, " in m["text"] for m in hits.values())
+    assert {i: m["hit_in_quote"] for i, m in hits.items()} == {"m1": True, "m2": False}
+
+    # One keyword found only in the quote is enough
+    _, out = run_cli("search", "crane", "ahead", "--no-refresh", archive_path=arc_path)
+    assert {m["id"]: m["hit_in_quote"] for m in out["messages"]} == {"m1": True, "m2": False}
+    _, out = run_cli("search", "ahead", "--no-refresh", archive_path=arc_path)
+    assert {m["id"]: m["hit_in_quote"] for m in out["messages"]} == {"m1": False}
 
 
 def test_cache_undecodable_files_property_is_kept_and_reported(tmp_path: Path) -> None:

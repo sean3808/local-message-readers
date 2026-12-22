@@ -12,6 +12,14 @@ _Avoid_: chat, chat room, session, thread, room
 A message posted in a discussion thread hanging off one message of a conversation (for example a LINE OpenChat thread). It belongs to that parent conversation and is marked with the thread it was posted in; a thread is never a conversation of its own. A sub-chat that has its own members (a LINE OpenChat sub-talk) is a separate conversation, not a thread.
 _Avoid_: thread (as a synonym for conversation), sub-conversation, reply chain
 
+**Quote**:
+Words of an earlier message that a later message carries along to show what it is answering or passing on. A quote is not a thread reply: a quote says which words a message refers to, a thread reply says which discussion it was posted in, and one message can be both.
+_Avoid_: reply (ambiguous with thread reply), citation
+
+**Mention**:
+A message addressing someone through the channel's own mention feature, either a particular person or everyone in the conversation. A name merely typed in the text is not a mention, and a mention of everyone is not a mention of any particular person.
+_Avoid_: tag, ping, at
+
 **Channel**:
 A chat platform that is read, for example LINE, WeChat, Teams.
 _Avoid_: platform, service, source, provider, app

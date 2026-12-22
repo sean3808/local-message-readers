@@ -22,6 +22,23 @@ _CONTENT_TYPE_NAMES: dict[int, str] = {
 }
 
 
+# First letter of an OpenChat room or sub-talk id, and of a thread id; a user is "u" and a group "c".
+_OPENCHAT_ID_PREFIXES = ("m", "t")
+
+# Value of _messageRelationType for a reply; the other values (such as a forward) do not make a quote.
+_REPLY_RELATION = 3
+
+
+@dataclass(frozen=True)
+class MissingOriginal:
+    """A message in the snapshot that quotes an original the snapshot could not supply."""
+
+    message: dict[str, Any]
+    original_id: str
+    own_id: str | None
+    read_failed: bool
+
+
 @dataclass
 class LineSnapshotData:
     """Normalized conversations, messages, and per-item failures extracted from one LINE snapshot."""
@@ -30,6 +47,7 @@ class LineSnapshotData:
     messages: list[dict[str, Any]]
     failures: list[str]
     stale_conversations: set[str]
+    missing_originals: list[MissingOriginal]
     folders: dict[str, list[str]] = field(default_factory=dict)
     folder_error: str | None = None
 
@@ -55,14 +73,38 @@ def _table_columns(conn: Any, table: str) -> set[str]:
     return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def _read_self_id(conn: Any, tables: set[str]) -> str | None:
-    if "_profile" not in tables:
-        return None
-    row = next(iter(conn.execute("SELECT _mid FROM _profile LIMIT 1")), None)
-    if not row:
-        return None
-    mid = row["_mid"]
-    return str(mid) if mid else None
+@dataclass(frozen=True)
+class OwnIds:
+    """The user's ids: one account id, plus a separate member id in each OpenChat community."""
+
+    account_id: str | None
+    openchat_member_ids: dict[str, str | None]
+
+    def in_conversation(self, conversation_id: str) -> str | None:
+        """The user's id in a conversation (for a thread, its parent room), or None when unknown.
+
+        An OpenChat community without a known member id is None, never the account id,
+        which does not identify anyone there. That includes a conversation whose _squareChat row is gone:
+        its id still says that it belongs to OpenChat.
+        """
+        if conversation_id in self.openchat_member_ids:
+            return self.openchat_member_ids[conversation_id]
+        return None if conversation_id.startswith(_OPENCHAT_ID_PREFIXES) else self.account_id
+
+
+def _read_own_ids(conn: Any, tables: set[str]) -> OwnIds:
+    account_id = None
+    if "_profile" in tables:
+        row = next(iter(conn.execute("SELECT _mid FROM _profile LIMIT 1")), None)
+        account_id = str(row["_mid"]) if row and row["_mid"] else None
+    member_ids: dict[str, str | None] = {}
+    if "_squareChat" in tables:
+        for r in conn.execute(
+            "SELECT c._squareChatMid, s._myMemberId "
+            "FROM _squareChat c LEFT JOIN _square s ON s._mid = c._squareMid"
+        ):
+            member_ids[str(r["_squareChatMid"])] = str(r["_myMemberId"]) if r["_myMemberId"] else None
+    return OwnIds(account_id, member_ids)
 
 
 _CONTACT_NAME_COLUMNS = ("_friendDetail", "_displayNameOverridden", "_targetProfileDetail", "_displayName")
@@ -190,21 +232,64 @@ def _normalize_content(
     return msg_type, raw or f"[{msg_type}]", []
 
 
+def build_quote(original: dict[str, Any] | None, own_id: str | None) -> dict[str, Any]:
+    """The `quoted` value for a reply; every field is null when the original is unavailable (None)."""
+    if original is None:
+        return {"author": None, "time": None, "text": None, "is_self": None}
+    sender_id = original["sender_id"]
+    return {
+        "author": original["sender"] or None,
+        "time": format_line_time(original["timestamp"]) if original["timestamp"] > 0 else None,
+        "text": original["text"],
+        "is_self": sender_id == own_id if sender_id and own_id is not None else None,
+    }
+
+
+def _read_mentions(raw_metadata: str | None, own_id: str | None) -> tuple[bool | None, bool | None]:
+    """Whether a message mentions the user, and everyone, from its MENTION metadata (JSON inside the JSON metadata).
+
+    An entry for everyone has `A` = "1" and no member id; an entry for a person has the member id in `M`.
+    Raises ValueError when the data does not have that shape.
+    """
+    metadata = _parse_metadata(raw_metadata)
+    if "MENTION" not in metadata:
+        return False, False
+    entries = _parse_metadata(metadata["MENTION"]).get("MENTIONEES")
+    if not isinstance(entries, list):
+        raise ValueError("MENTIONEES is not a list")
+    everyone = False
+    member_ids: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("A") == "1":
+            everyone = True
+        elif isinstance(entry, dict) and isinstance(entry.get("M"), str) and entry["M"]:
+            member_ids.add(entry["M"])
+        else:
+            raise ValueError("a mention names neither a member nor everyone")
+    if member_ids and own_id is None:
+        return None, everyone
+    return own_id in member_ids, everyone
+
+
 def _extract_messages(
     conn: Any,
     tables: set[str],
-    self_id: str | None,
+    own_ids: OwnIds,
     sender_names: dict[str, str],
     thread_parents: dict[str, str],
-) -> tuple[list[dict[str, Any]], list[str], set[str]]:
+) -> tuple[list[dict[str, Any]], list[str], set[str], list[MissingOriginal]]:
     if "_message" not in tables:
         raise ValueError("LINE database is missing the _message table")
 
     messages: list[dict[str, Any]] = []
     failures: list[str] = []
     stale_conversations: set[str] = set()
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    unreadable: set[tuple[str, str]] = set()
+    replies: list[tuple[dict[str, Any], str]] = []
     for r in conn.execute(
-        "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata "
+        "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata, "
+        "_relatedMessageId, _messageRelationType "
         "FROM _message ORDER BY _createdTime ASC, _id ASC"
     ):
         mid = r["_id"]
@@ -222,7 +307,9 @@ def _extract_messages(
 
         sender_id = str(r["_from"]) if r["_from"] else ""
         sender = sender_names.get(sender_id) or sender_id
-        is_self = bool(self_id and sender_id == self_id)
+        own_id = own_ids.in_conversation(conversation_id)
+        # None when unknown: the Archive then keeps what it knew
+        is_self = sender_id == own_id if own_id is not None else None
 
         ct_raw = r["_contentType"]
         try:
@@ -235,7 +322,16 @@ def _extract_messages(
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
             stale_conversations.add(conversation_id)
+            unreadable.add((conversation_id, str(mid)))
             continue
+
+        mentions_me: bool | None = None
+        mentions_all: bool | None = None
+        try:
+            mentions_me, mentions_all = _read_mentions(r["_contentMetadata"], own_id)
+        except ValueError as exc:
+            # The message itself is kept, so its conversation is not stale
+            failures.append(f"LINE message {mid} in conversation {conversation_id}: mentions unknown: {exc}")
 
         msg: dict[str, Any] = {
             "id": str(mid),
@@ -245,6 +341,8 @@ def _extract_messages(
             "sender_id": sender_id,
             "sender": sender,
             "is_self": is_self,
+            "mentions_me": mentions_me,
+            "mentions_all": mentions_all,
             "type": msg_type,
             "text": text,
             "version": ts_sec,
@@ -257,7 +355,19 @@ def _extract_messages(
         if thread_id is not None:
             msg["thread_id"] = thread_id
         messages.append(msg)
-    return messages, failures, stale_conversations
+        by_key[conversation_id, msg["id"]] = msg
+        if r["_messageRelationType"] == _REPLY_RELATION:
+            replies.append((msg, str(r["_relatedMessageId"] or "")))
+
+    missing_originals: list[MissingOriginal] = []
+    for msg, original_id in replies:
+        key = (msg["conversation_id"], original_id)
+        own_id = own_ids.in_conversation(msg["conversation_id"])
+        original = by_key.get(key)
+        msg["quoted"] = build_quote(original, own_id)
+        if original is None:
+            missing_originals.append(MissingOriginal(msg, original_id, own_id, key in unreadable))
+    return messages, failures, stale_conversations, missing_originals
 
 
 def _extract_conversations(
@@ -400,8 +510,10 @@ def read_line_data(conn: Any) -> LineSnapshotData:
     tables = _existing_tables(conn)
     thread_parents = _read_thread_parents(conn, tables)
     contacts, sender_names = _load_contacts_and_senders(conn, tables)
-    self_id = _read_self_id(conn, tables)
-    messages, failures, stale = _extract_messages(conn, tables, self_id, sender_names, thread_parents)
+    own_ids = _read_own_ids(conn, tables)
+    messages, failures, stale, missing_originals = _extract_messages(
+        conn, tables, own_ids, sender_names, thread_parents
+    )
     conversations = _extract_conversations(conn, tables, contacts, set(thread_parents))
     folders, folder_error = _extract_folders(conn, tables)
     return LineSnapshotData(
@@ -409,6 +521,7 @@ def read_line_data(conn: Any) -> LineSnapshotData:
         messages=messages,
         failures=failures,
         stale_conversations=stale,
+        missing_originals=missing_originals,
         folders=folders,
         folder_error=folder_error,
     )
