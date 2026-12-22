@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### New
+
+- **The `message-reader` skill reminds the user to open the desktop app when a channel's data is behind.** A query succeeds and looks complete even when WeChat, Teams or LINE had not synced to this computer. For queries that reach up to now, the skill now checks the channel's newest message. When that is more than 6 hours old, or older than the start of the period asked for, the agent says how far the data reaches, asks the user to let the app sync, and reads again from the same start time. An unattended run does not wait and states the gap at the top of its report. This replaces the WeChat instruction to ask every time (#71).
+
 ### Fixes
 
 - **A Teams or LINE refresh that could not read a conversation completely now says which one, and still returns what the Archive holds.** `refresh.status` is `partial` when a conversation was skipped or a message in it could not be read, and the new `refresh.stale_conversations` lists `[{id, name, last_synced_at}]`, where `last_synced_at` is the last time that conversation was read completely (`null` when unknown, which includes every conversation until its first complete read by this version). `refresh.current_up_to` keeps its previous value. Before, Teams reported `ok` and moved `current_up_to` forward, so the skipped conversation looked up to date. LINE reported `partial` but hid the conversation from `conversations`, `search` and `recent`, and `messages <conversation>` failed; those commands now return its archived messages, and it counts in `folder.in_archive`. After a partial refresh keep the previous `--since` (#20).

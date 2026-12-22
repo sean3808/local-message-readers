@@ -55,7 +55,7 @@ The owner considers all of the first group very serious and did not rank within 
 ## Not supported
 
 - Moving to a new computer automatically. It is done by hand when it happens.
-- Fetching messages the desktop app never synced. The reader does not fill the gap; instead the agent reminds the user to open the desktop app, and once it has synced, reads again from the same start time (#71 adds this to the skill for Teams and LINE).
+- Fetching messages the desktop app never synced. The reader does not fill the gap; instead the agent reminds the user to open the desktop app, and once it has synced, reads again from the same start time (`skills/message-reader/SKILL.md` > "Is the channel behind?").
 - Anything other than Windows, Teams work accounts, and sending messages (see the README's Limits section).
 
 **Not available yet, but wanted:** encrypted WeChat images (#72), and images and files in LINE (#26). Do not treat these as permanently out of scope.
