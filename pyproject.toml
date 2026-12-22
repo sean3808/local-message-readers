@@ -49,5 +49,5 @@ local_fallback = false
 smoke = false
 full = ["uv", "run", "pytest", "-q"]
 typecheck = false
-accept_green_lanes = ["local-windows"]
+accept_green_lanes = ["gha-windows"]
 undetermined_exit_codes = [2, 3, 4, 5]

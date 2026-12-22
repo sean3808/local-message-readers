@@ -1,6 +1,7 @@
 {
   "gate_scripts": [
     "scripts/check_commit_blocklist.py",
+    "scripts/record_ci_green_tree.py",
     ".pre-commit-config.yaml",
     ".github/workflows/*"
   ],
