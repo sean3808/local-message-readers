@@ -229,10 +229,7 @@ def test_undecodable_record_locator_and_rest_ingested(tmp_path: Path) -> None:
     fake_db.__getitem__.return_value = fake_conv_db
 
     failures: list[str] = []
-    from unittest.mock import patch
-    with patch("readers.teams.snapshot.WrappedIndexDB") as mock_wrapped_db:
-        mock_wrapped_db.return_value.__enter__.return_value = fake_db
-        records = load_latest_conversation_records(Path("dummy_ldb"), None, failures=failures)
+    records = load_latest_conversation_records(fake_db, failures=failures)
 
     # Verify failures contains an entry with the locator
     assert len(failures) == 1
@@ -379,7 +376,6 @@ def test_missing_profile_with_nonempty_archive_still_answers_all_query_commands(
 def test_replychain_deletion_is_skipped_but_other_invalid_values_fail() -> None:
     """Only an empty value on a record that is no longer live is a deletion (#24's -1 rows are deletions too)."""
     from types import SimpleNamespace
-    from unittest.mock import patch
 
     from readers.teams.snapshot import load_latest_replychain_records
 
@@ -401,9 +397,7 @@ def test_replychain_deletion_is_skipped_but_other_invalid_values_fail() -> None:
     db.database_ids = [SimpleNamespace(name="https_teams.live.com_0:replychain-manager:")]
     db.__getitem__.return_value = target
     failures: list[str] = []
-    with patch("readers.teams.snapshot.WrappedIndexDB") as wrapped:
-        wrapped.return_value.__enter__.return_value = db
-        records = load_latest_replychain_records(Path("dummy"), None, failures)
+    records = load_latest_replychain_records(db, failures)
 
     assert set(records) == {("valid", "-1")}
     assert len(failures) == 3
