@@ -22,6 +22,9 @@ _CONTENT_TYPE_NAMES: dict[int, str] = {
 }
 
 
+# First letter of an OpenChat room or sub-talk id, and of a thread id; a user is "u" and a group "c".
+_OPENCHAT_ID_PREFIXES = ("m", "t")
+
 # Value of _messageRelationType for a reply; the other values (such as a forward) do not make a quote.
 _REPLY_RELATION = 3
 
@@ -81,11 +84,12 @@ class OwnIds:
         """The user's id in a conversation (for a thread, its parent room), or None when unknown.
 
         An OpenChat community without a known member id is None, never the account id,
-        which does not identify anyone there.
+        which does not identify anyone there. That includes a conversation whose _squareChat row is gone:
+        its id still says that it belongs to OpenChat.
         """
         if conversation_id in self.openchat_member_ids:
             return self.openchat_member_ids[conversation_id]
-        return self.account_id
+        return None if conversation_id.startswith(_OPENCHAT_ID_PREFIXES) else self.account_id
 
 
 def _read_own_ids(conn: Any, tables: set[str]) -> OwnIds:
@@ -304,7 +308,8 @@ def _extract_messages(
         sender_id = str(r["_from"]) if r["_from"] else ""
         sender = sender_names.get(sender_id) or sender_id
         own_id = own_ids.in_conversation(conversation_id)
-        is_self = own_id is not None and sender_id == own_id
+        # None when unknown: the Archive then keeps what it knew
+        is_self = sender_id == own_id if own_id is not None else None
 
         ct_raw = r["_contentType"]
         try:

@@ -319,3 +319,18 @@ def test_ownership_of_one_quote_is_not_given_to_another(teams):
     assert len(out["failures"]) == 1 and "Version conflict" in out["failures"][0]
     quoted = _by_id(out)["1794268800001"]["quoted"]
     assert (quoted["author"], quoted["is_self"]) == ("", None)
+
+
+def test_keyword_only_in_a_quote_line_that_cannot_be_located_is_a_hit_in_the_quote(teams):
+    # Tag stripping takes everything from the preview's "<" to the next ">", so the embedded line is not in `text` in full
+    teams.add(_msg("mangled", _quote("8:bob", text="crane qty &lt; 10").replace("<p>Sure</p>", "<p>ok <strong>fine</strong></p>")))
+    teams.refresh()
+    [hit] = teams.run("--no-refresh", "search", "crane")["messages"]
+    assert hit["quoted"]["text"] == "crane qty < 10"
+    assert "10" not in hit["text"].split("]: ", 1)[1], "the embedded line was cut"
+    assert hit["hit_in_quote"] is True
+    [hit] = teams.run("--no-refresh", "search", "fine")["messages"]
+    assert hit["hit_in_quote"] is False
+    # Found only in the author of the quote
+    [hit] = teams.run("--no-refresh", "search", "Quoted Person")["messages"]
+    assert hit["hit_in_quote"] is True

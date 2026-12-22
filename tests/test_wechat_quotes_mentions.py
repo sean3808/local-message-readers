@@ -248,10 +248,10 @@ def test_many_quotes_are_looked_up_in_batches(env, monkeypatch):
     (49, "<msg><appmsg><title>Notes</title><type>19</type></appmsg></msg>", f"{APP} Notes"),
     (49, "<msg><appmsg><title>News</title><type>5</type></appmsg>" + "<x/>" * 6000 + "</msg>", f"{LINK} News"),
     (49, quote_xml("Older words", title="First line\n" + "second line " * 40), "First line\n" + "second line " * 40),
-    (49, "<msg><broken", APP),
     (49, "Agenda:\nwords stored without XML", "Agenda:\nwords stored without XML"),
     (49, "", APP),
     (0, "", QUOTED_MESSAGE),
+    ("", "Words without a type", "Words without a type"),
 ])
 def test_quoted_non_text_shows_a_placeholder(env, ref_type, content, expected):
     env.add(GROUP_TABLE, 1, QUOTE_TYPE, "wxid_bob:\n" + quote_xml(content, ref_type=ref_type))
@@ -266,6 +266,40 @@ def test_unreadable_quote_data_is_an_all_null_quote_and_a_failure(env, content):
     message, failures = env.message(1)
     assert message["quoted"] == {"author": None, "time": None, "text": None, "is_self": None}
     assert len(failures) == 1 and f"{GROUP} id=1" in failures[0]
+
+
+@pytest.mark.parametrize(("damage", "problem", "changed"), [
+    ({"ref_type": 49, "content": "<msg><broken"}, "content", {"text": APP}),
+    ({"ref_type": 49, "content": "<msg><other/></msg>"}, "content", {"text": APP}),
+    ({"ref_type": 49, "content": "<!DOCTYPE msg><msg><appmsg/></msg>"}, "content", {"text": APP}),
+    ({"ref_type": "text"}, "type", {}),
+    ({"ref_type": "text", "content": "<msg><img/></msg>"}, "type", {"text": QUOTED_MESSAGE}),
+    ({"createtime": "yesterday"}, "createtime", {"time": None}),
+    ({"svrid": "unreadable"}, "svrid", {}),
+])
+def test_unreadable_part_of_a_quote_is_a_failure_and_the_rest_is_kept(env, damage, problem, changed):
+    env.add(GROUP_TABLE, 1, QUOTE_TYPE, "wxid_bob:\n" + quote_xml(**damage))
+    message, failures = env.message(1)
+    readable = {"author": "Alice Example", "time": iso(TS - 5), "text": "Shall we ship today?", "is_self": False}
+    assert message["quoted"] == {**readable, **changed}
+    assert len(failures) == 1
+    assert f"{GROUP} id=1" in failures[0] and f"quoted {problem} " in failures[0]
+
+
+@pytest.mark.parametrize("svrid", ["0", ""])
+def test_quote_without_a_server_id_is_not_matched_to_an_unrelated_message(env, svrid):
+    env.add(GROUP_TABLE, 1, 1, "wxid_self:\nUnrelated", sender=3, ts=TS, server_id=0)
+    env.add(DM_TABLE, 2, 1, "Unrelated", sender=3, ts=TS, server_id=0)
+    env.add(GROUP_TABLE, 3, QUOTE_TYPE, "wxid_bob:\n" + quote_xml(svrid=svrid))
+    env.add(DM_TABLE, 4, QUOTE_TYPE, quote_xml(svrid=svrid), sender=1)
+
+    out = env.run("recent", "--since", "2026-01-01")
+
+    assert out["failures"] == []
+    quoted = {m["id"]: m["quoted"] for m in out["messages"]}
+    kept = {"time": iso(TS - 5), "text": "Shall we ship today?"}
+    assert quoted[3] == {"author": "Alice Example", "is_self": False, **kept}
+    assert quoted[4] == {"author": None, "is_self": None, **kept}
 
 
 def test_group_quote_without_a_sender_prefix(env):

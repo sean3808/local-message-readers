@@ -212,3 +212,38 @@ def test_search_marks_a_keyword_found_only_in_the_quote(line):
     # One keyword found only in the quote is enough, whatever the others match
     assert _by_id(line.run("search", "crane", "ahead"))["ok"]["hit_in_quote"] is True
     assert _by_id(line.run("search", "ahead"))["ok"]["hit_in_quote"] is False
+
+
+def _own_openchat_facts(message: dict[str, Any]) -> tuple[bool, bool | None, bool | None]:
+    return message["is_self"], message["mentions_me"], message["quoted"] and message["quoted"]["is_self"]
+
+
+@pytest.mark.parametrize("identity_lost", ["member id", "community row", "conversation row"])
+def test_openchat_facts_survive_the_loss_of_the_member_id(line, identity_lost):
+    # Real ids: an OpenChat conversation is "m" + 32 hex digits, a community "s" + 32, an account "u" + 32
+    chat = "m" + "0" * 31 + "1"
+    line.execute("INSERT INTO _squareChat VALUES (?, 'sq_fictional', 'Fictional Second Room')", (chat,))
+    line.execute("INSERT INTO _chat VALUES (?, 1761297300000, 0)", (chat,))
+    mention = json.dumps({"MENTION": json.dumps({"MENTIONEES": [{"S": "0", "E": "5", "M": "m_sq_self"}]})})
+    line.add("own", chat, "m_sq_self", "Own words", created=1761297300000)
+    line.add("reply", chat, "m_sq_1", "@Self agreed", related="own", relation=REPLY, metadata=mention)
+    before = _by_id(line.run("messages", chat))
+    assert _own_openchat_facts(before["own"]) == (True, False, None)
+    assert _own_openchat_facts(before["reply"]) == (False, True, True)
+
+    line.execute({
+        "member id": "UPDATE _square SET _myMemberId = NULL",
+        "community row": "DELETE FROM _square",
+        "conversation row": f"DELETE FROM _squareChat WHERE _squareChatMid = '{chat}'",
+    }[identity_lost])
+    line.add("late_own", chat, "m_sq_self", "More own words", created=1761297500000)
+    line.add("late", chat, "m_sq_1", "@Self again", related="own", relation=REPLY, metadata=mention)
+    payload = line.run("messages", chat)
+    after = _by_id(payload)
+
+    assert payload["refresh"]["status"] == "ok" and payload["failures"] == []
+    assert _own_openchat_facts(after["own"]) == (True, False, None)
+    assert _own_openchat_facts(after["reply"]) == (False, True, True)
+    # Read for the first time now: is_self stays false, and the other facts are unknown rather than false
+    assert _own_openchat_facts(after["late_own"]) == (False, False, None)
+    assert _own_openchat_facts(after["late"]) == (False, None, None)

@@ -46,7 +46,7 @@ class _StagedMessage(NamedTuple):
     timestamp: float
     sender_id: str
     sender: str
-    is_self: int
+    is_self: int | None
     type: str
     text: str
     version: float
@@ -152,20 +152,22 @@ def _parse_json_field(raw: str | None, default: Any) -> Any:
         return default
 
 
-def _own_text(text: str, quoted: Any) -> str:
+def _own_text(channel: str, text: str, quoted: Any) -> str | None:
     """The message's own words: `text` without the quote line that the Teams normalizer embeds in it.
 
     That line is `> [author, time]: quoted text`; its markup and whitespace were normalized once more than
-    in `quoted`, so it is matched word by word. LINE text has no such line and is returned unchanged.
+    in `quoted`, so it is matched word by word. None when it cannot be located, because the second pass can
+    also remove some of its words. LINE text has no such line and is returned unchanged.
     """
-    if not isinstance(quoted, dict):
+    if channel != "teams" or not isinstance(quoted, dict):
         return text
     header = ", ".join(x for x in (quoted.get("author"), quoted.get("time")) if x)
     line = f"> [{header}]: " if header else "> "
     words = html.unescape(re.sub(r"<[^>]+>", "", line + (quoted.get("text") or ""))).split()
     if words == [">"]:
         return text
-    return re.sub(r"\s+".join(map(re.escape, words)), " ", text, count=1)
+    own, found = re.subn(r"\s+".join(map(re.escape, words)), " ", text, count=1)
+    return own if found else None
 
 
 def _merge_attachments(old: str | None, new: str | None) -> str:
@@ -1327,7 +1329,8 @@ class Archive:
         3. A message read from both cache and export is stored once, with sources containing both
         4. Messages from the cache source are additionally kept in cache_messages (for reconciliation)
         5. Always processed in a single transaction in batches (executemany and set updates), not row-by-row Python statements.
-        6. Same version with different content seen earlier in the same import is a conflict; re-reading from the same source in a different import may update the normalized result.
+        6. An unknown is_self (None) keeps the archived value; a new message is then stored as not the user's own.
+        7. Same version with different content seen earlier in the same import is a conflict; re-reading from the same source in a different import may update the normalized result.
         """
         if not messages:
             return 0
@@ -1344,7 +1347,7 @@ class Archive:
             ts = float(m.get("timestamp") or 0.0)
             sender_id = str(m.get("sender_id", ""))
             sender = str(m.get("sender", ""))
-            is_self = 1 if m.get("is_self") else 0
+            is_self = _flag_to_db(m.get("is_self", False))
             msg_type = str(m.get("type", "text"))
             text = str(m.get("text", ""))
             version = float(m.get("version", ts))
@@ -1473,7 +1476,7 @@ class Archive:
                 )
                 SELECT
                     s.channel, s.conversation_id, s.id, s.time, s.timestamp, s.sender_id, s.sender,
-                    s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
+                    COALESCE(s.is_self, 0), s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
                     s.mentions_me, s.mentions_all, s.quoted_is_self, json_array(s.source), ?, ?
                 FROM _stage_messages s
                 LEFT JOIN messages m ON m.channel = s.channel AND m.conversation_id = s.conversation_id AND m.id = s.id
@@ -1489,7 +1492,7 @@ class Archive:
                     timestamp = s.timestamp,
                     sender_id = s.sender_id,
                     sender = s.sender,
-                    is_self = s.is_self,
+                    is_self = COALESCE(s.is_self, m.is_self),
                     {_incoming_facts_sql("m")},
                     type = s.type,
                     text = s.text,
@@ -1561,7 +1564,7 @@ class Archive:
                     )
                     SELECT
                         s.channel, s.conversation_id, s.id, s.time, s.timestamp, s.sender_id, s.sender,
-                        s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
+                        COALESCE(s.is_self, 0), s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
                         s.mentions_me, s.mentions_all, s.quoted_is_self, ?
                     FROM _stage_messages s
                     LEFT JOIN cache_messages c ON c.channel = s.channel AND c.conversation_id = s.conversation_id AND c.id = s.id
@@ -1575,7 +1578,7 @@ class Archive:
                         timestamp = s.timestamp,
                         sender_id = s.sender_id,
                         sender = s.sender,
-                        is_self = s.is_self,
+                        is_self = COALESCE(s.is_self, c.is_self),
                         {_incoming_facts_sql("c")},
                         type = s.type,
                         text = s.text,
@@ -1825,7 +1828,7 @@ class Archive:
                 q_text_lower = str(quoted.get("text") or "").lower()
                 q_author_lower = str(quoted.get("author") or "").lower()
 
-            own_text_lower = _own_text(msg["text"] or "", quoted).lower()
+            own_text = _own_text(channel, msg["text"] or "", quoted)
 
             matched_keywords = []
             hit_in_quote = False
@@ -1835,7 +1838,9 @@ class Archive:
                 # `text` still contains the embedded quote line, so a match there may be only in the quote
                 if in_files or in_quote or kw_lower in text_lower:
                     matched_keywords.append(kw)
-                    if not in_files and kw_lower not in own_text_lower:
+                    # With the quote line not located, a keyword found in the quote is taken for quoted words
+                    in_own_text = kw_lower in own_text.lower() if own_text is not None else not in_quote
+                    if not in_files and not in_own_text:
                         hit_in_quote = True
 
             msg["matched_keywords"] = matched_keywords

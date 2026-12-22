@@ -235,9 +235,10 @@ def _add_relations(store, page, messages, names, self_id):
             msg["quoted"] = dict.fromkeys(("author", "time", "text", "is_self"))
             try:
                 quotes[i] = parse_quote(row[4], row[5], tc["username"])
+                failures.extend(f"{label}: {problem}" for problem in quotes[i].problems)
             except Exception as e:  # noqa: BLE001
                 failures.append(f"{label}: quote data could not be read: {e}")
-    originals, lookup_failures = _find_originals(store, [(page[i][1], quote.server_id) for i, quote in quotes.items()])
+    originals, lookup_failures = _find_originals(store, [(page[i][1], quote.server_id) for i, quote in quotes.items() if quote.server_id])
     for i, quote in quotes.items():
         tc = page[i][1]
         messages[i]["quoted"] = _quoted(quote, originals.get((tc["username"], quote.server_id)), tc, names, self_id, store)
