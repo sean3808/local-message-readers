@@ -1,12 +1,15 @@
 """Fictional-data checks for smoke-test failure reporting."""
 
 import ast
+import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from line_smoke_download import saved_candidates, verify_downloads
 
 MARKER = "PRIVATE_MARKER_93d1"
 HELPERS = Path(__file__).parent
@@ -182,3 +185,91 @@ def run_generated(tmp_path, source, *options):
         [sys.executable, "-m", "pytest", "-q", "-rA", "--showlocals", *options, str(tmp_path / "test_generated.py")],
         capture_output=True, encoding="utf-8", errors="replace", env=env, check=False,
     )
+
+
+def fictional_download(content, *, code=0, status="resolved", reason="resolved"):
+    """A download that writes content as the copy, the way `line-reader download` reports it."""
+
+    def download(message, dest):
+        item = {"status": status, "reason": reason}
+        if status == "resolved":
+            (dest / f"{MARKER}.pdf").write_bytes(content)
+            item["name"] = f"{MARKER}.pdf"
+        return code, {"items": [item]}
+
+    return download
+
+
+def saved_file(tmp_path):
+    path = tmp_path / "saved.pdf"
+    path.write_bytes(b"fictional saved content")
+    return {"file": [({"id": "m1"}, str(path))], "image": []}
+
+
+def test_download_check_passes_on_an_identical_copy(tmp_path, capsys):
+    verify_downloads(tmp_path, saved_file(tmp_path), fictional_download(b"fictional saved content"))
+    assert "file: 1 with a saved file, tried 1, verified 1" in capsys.readouterr().out
+
+
+def test_download_check_fails_when_the_copy_differs(tmp_path, capsys):
+    with pytest.raises(pytest.fail.Exception) as failure:
+        verify_downloads(tmp_path, saved_file(tmp_path), fictional_download(b"something else"))
+    assert "'different': 1" in str(failure.value)
+    assert MARKER not in str(failure.value) + capsys.readouterr().out
+
+
+def test_download_check_fails_when_no_saved_file_can_be_downloaded(tmp_path):
+    download = fictional_download(b"", code=1, status="not_found", reason="file_missing")
+    with pytest.raises(pytest.fail.Exception, match="not_found/file_missing"):
+        verify_downloads(tmp_path, saved_file(tmp_path), download)
+
+
+def test_download_check_skips_without_a_saved_file(tmp_path):
+    with pytest.raises(pytest.skip.Exception, match="download not verified"):
+        verify_downloads(tmp_path, {"file": [], "image": []}, fictional_download(b""))
+
+
+def test_saved_candidates_take_the_saved_copies_of_files_and_images(tmp_path):
+    saved = tmp_path / "saved.pdf"
+    saved.write_bytes(b"fictional saved content")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE _message (_id, _chatId, _from, _createdTime, _contentType, _contentMetadata, _contentInfo)"
+    )
+    size = json.dumps({"FILE_SIZE": str(saved.stat().st_size)})
+    rows = {
+        "saved": ("file", {"downloadedPath": str(saved)}, size),
+        "photo": ("image", {"downloadedPath": str(saved)}, size),
+        "gone": ("file", {"downloadedPath": str(tmp_path / "gone.pdf")}, size),
+        "sent-only": ("file", {"originalPath": str(saved)}, size),
+        # The reader refuses these copies, and may use the original of a sent file instead
+        "edited": ("file", {"downloadedPath": str(saved), "originalPath": str(saved)}, json.dumps({"FILE_SIZE": "1"})),
+        "unknown-size": ("file", {"downloadedPath": str(saved)}, None),
+    }
+    for message_id, (kind, info, metadata) in rows.items():
+        conn.execute(
+            "INSERT INTO _message VALUES (?, 'chat', '', 0, ?, ?, ?)",
+            (message_id, {"file": 14, "image": 1}[kind], metadata, json.dumps(info)),
+        )
+    messages = [{"id": message_id, "conversation_id": "chat", "type": kind} for message_id, (kind, _, _) in rows.items()]
+    found = saved_candidates(conn, messages)
+    conn.close()
+    assert [(message["id"], path) for message, path in found["file"]] == [("saved", str(saved))]
+    assert [(message["id"], path) for message, path in found["image"]] == [("photo", str(saved))]
+
+
+def test_line_smoke_without_a_conversation_id_skips_naming_both_keys(tmp_path):
+    settings = tmp_path / "local-app-data" / "local-message-readers" / "settings.toml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("[smoke]\nline = true\n", encoding="utf-8")
+    env = {**os.environ, "LOCALAPPDATA": str(tmp_path / "local-app-data"), "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
+         "--basetemp", str(tmp_path / "base"), str(HELPERS / "test_line_smoke.py")],
+        capture_output=True, encoding="utf-8", errors="replace", env=env, check=False,
+    )
+    assert result.returncode == 0, result.stdout
+    assert "3 skipped" in result.stdout
+    assert "line = true" in result.stdout
+    assert "line_conversation_id" in result.stdout
