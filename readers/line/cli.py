@@ -32,6 +32,14 @@ class AmbiguousConversation(ValueError):
         self.alternatives = [{"id": c["id"], "last_time": c["last_time"] or None} for c in candidates]
 
 
+class DecoderCleanupError(Exception):
+    """A temp folder of the decoder could not be deleted; report holds what the run had found out until then."""
+
+    def __init__(self, error: PlaintextCleanupError, report: dict[str, Any]):
+        super().__init__(str(error))
+        self.report = report
+
+
 def _resolve_conversation(archive: Archive, conversation_arg: str) -> dict[str, Any]:
     """Resolve a LINE conversation by id or by an unambiguous display name."""
     conv = archive.get_conversation("line", conversation_arg)
@@ -95,6 +103,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         result = {"error": str(exc), "alternatives": exc.alternatives}
     except ValueError as exc:
         result = {"error": str(exc)}
+    except PlaintextCleanupError as exc:
+        raise DecoderCleanupError(exc, {"refresh": refresh, "failures": failures}) from None
     return {**result, "refresh": refresh, "failures": failures}
 
 
@@ -171,8 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     except LineRefreshError as e:
         result = {"error": str(e), "refresh": e.refresh, "failures": e.failures}
         code = 1
-    except PlaintextCleanupError as e:
-        result, code = {"error": str(e)}, 3
+    except DecoderCleanupError as e:
+        result, code = {"error": str(e), **e.report}, 3
     except Exception as e:  # noqa: BLE001
         result = {"error": str(e)}
         code = 1

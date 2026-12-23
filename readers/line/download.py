@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import functools
 import hashlib
 import json
@@ -37,7 +38,7 @@ from readers.safe_copy import (
     with_link_targets,
 )
 from readers.settings import get_path_setting
-from readers.wechat_decoder import REASON_NO_OUTPUT, DecodeFailure, attempt_folder, decode_folder
+from readers.wechat_decoder import DecodeFailure, attempt_folder, decode_folder
 from readers.wechat_store import PlaintextCleanupError
 
 REASON_NEVER_DOWNLOADED = "never_downloaded"
@@ -51,12 +52,15 @@ REASON_MEDIA_TOO_LARGE = "media_folder_too_large"
 
 MEDIA_FOLDER_LIMIT_BYTES = 1024**3
 _CHUNK_SIZE = 1024 * 1024
+# The shortest path Windows can refuse for its length (the limit for creating a folder)
+_LONG_PATH = 248
 # The media folder of a cached image: this many folders below LINE's folder
 _MEDIA_DEPTH = 3
+_BAD_METADATA = "_contentMetadata is not a JSON object, so its size and other data are unreadable"
 # Keys of _contentInfo / _contentMetadata that hold local paths
 _PATH_KEYS = frozenset(["thumbPath", "downloadedPath", "originalPath", "path"])
-# A drive-letter, backslash-rooted or network path, also as a file URL
-_LOCAL_PATH = re.compile(r"\s*(?:[A-Za-z]:[\\/]|\\|//|file:)", re.IGNORECASE)
+# A drive-letter or backslash-rooted path, also as a file URL
+_LOCAL_PATH = re.compile(r"\s*(?:[A-Za-z]:[\\/]|\\|file:)", re.IGNORECASE)
 
 _NEVER_DOWNLOADED_HINT = (
     "LINE Desktop has no saved copy of this file on this computer; "
@@ -89,14 +93,24 @@ def _protected_folders(db_path: str | None) -> tuple[list[str], list[str]]:
 
     LINE's data folder, and the folder of a database configured elsewhere.
     """
-    default_db_dir = get_default_line_db_dir()
-    roots = [default_db_dir.parent]
-    parents = [default_db_dir.parent, default_db_dir]
+    data_dir = str(get_default_line_db_dir().parent)
+    database_dirs = _database_dirs(db_path)
+    # The data folder holds the default database folder, so as a root it covers it
+    return [data_dir, *database_dirs[1:]], [data_dir, *database_dirs]
+
+
+def _database_dirs(db_path: str | None) -> list[str]:
+    """LINE's default database folder, then the folder of a database configured elsewhere."""
+    folders = [str(get_default_line_db_dir())]
     configured = db_path if db_path is not None else get_path_setting("line_db_path")
     if configured is not None:
-        roots.append(Path(configured).parent)
-        parents.append(Path(configured).parent)
-    return [str(p) for p in roots], [str(p) for p in parents]
+        folders.append(str(Path(configured).parent))
+    return folders
+
+
+def _line_folder() -> str:
+    """LINE Desktop's folder: cached media is below it."""
+    return str(get_default_line_db_dir().parent.parent)
 
 
 def _drive_type(root: str) -> int:
@@ -158,7 +172,7 @@ def _original_size(raw_metadata: str | None, info: dict[str, Any], report: Calla
     try:
         metadata = _json_dict(raw_metadata)
     except (TypeError, ValueError):
-        report("_contentMetadata is not a JSON object, so its size is unreadable")
+        report(_BAD_METADATA)
         metadata = {}
     for name, value in (("FILE_SIZE", metadata.get("FILE_SIZE")), ("downloadedFileSize", info.get("downloadedFileSize"))):
         if value is None:
@@ -190,7 +204,7 @@ def _locate_thumbnail(raw: str, db_path: str | None) -> tuple[str, str, bool, st
         return "", "", False, reason
 
     parts = _parse_local_path(raw)
-    base = _parse_local_path(str(get_default_line_db_dir().parent.parent))
+    base = _parse_local_path(_line_folder())
     if parts is None or base is None:
         return refused(REASON_UNSAFE_PATH)
     depth = len(base) + _MEDIA_DEPTH
@@ -222,10 +236,7 @@ def _locate_thumbnail(raw: str, db_path: str | None) -> tuple[str, str, bool, st
             exists = stat.S_ISREG(info.st_mode)
 
     media = os.path.join(*parts[:depth])
-    database_dirs = [str(get_default_line_db_dir())]
-    configured = db_path if db_path is not None else get_path_setting("line_db_path")
-    if configured is not None:
-        database_dirs.append(str(Path(configured).parent))
+    database_dirs = _database_dirs(db_path)
     for folder in with_link_targets(database_dirs, database_dirs):
         if is_at_or_inside(media, folder) or is_at_or_inside(folder, media):
             return refused(REASON_PATH_INSIDE_LINE_DATA)
@@ -264,23 +275,52 @@ def _regular_files(folder: str) -> tuple[list[tuple[str, int]], int]:
     return files, skipped
 
 
+def _too_long(exc: OSError, path: str) -> bool:
+    """Whether path could not be created because of its length, which Windows reports as not found."""
+    return exc.errno == errno.ENAMETOOLONG or (isinstance(exc, FileNotFoundError) and len(path) >= _LONG_PATH)
+
+
 def _copy_file(source: str, target: str, limit: int) -> int | None:
-    """Copy one file of at most limit bytes; None when it cannot be read or changes during the copy."""
-    size = 0
+    """Copy one file of at most limit bytes; None when it is left out.
+
+    Left out: a source that cannot be read or changes during the copy, and a target path that is too long.
+    Any other failure to write the copy is raised: the decoder must not run on a partial media folder.
+    """
     try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(source, "rb") as src, open(target, "xb") as dst:
-            before = os.fstat(src.fileno())
-            while chunk := src.read(_CHUNK_SIZE):
+        src = open(source, "rb")  # noqa: SIM115
+    except OSError:
+        return None
+    size = 0
+    complete = False
+    with src:
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            dst = open(target, "xb")  # noqa: SIM115
+        except OSError as exc:
+            if _too_long(exc, target):
+                return None
+            raise
+        with dst:
+            try:
+                before = os.fstat(src.fileno())
+            except OSError:
+                before = None
+            while before is not None:
+                try:
+                    chunk = src.read(_CHUNK_SIZE)
+                    after = None if chunk else os.fstat(src.fileno())
+                except OSError:
+                    break
+                if after is not None:
+                    unchanged = (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+                    complete = unchanged and size == after.st_size
+                    break
                 size += len(chunk)
                 if size > limit:
                     raise _MediaTooLarge
                 dst.write(chunk)
-            after = os.fstat(src.fileno())
-        if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns) and size == after.st_size:
-            return size
-    except OSError:
-        pass
+    if complete:
+        return size
     with contextlib.suppress(OSError):
         os.unlink(target)
     return None
@@ -334,11 +374,14 @@ def _is_path(value: Any) -> bool:
     return isinstance(value, str) and _LOCAL_PATH.match(value) is not None
 
 
-def _decoder_input(info: dict[str, Any], raw_metadata: str | None, thumbnail: str) -> bytes:
+def _decoder_input(
+    info: dict[str, Any], raw_metadata: str | None, thumbnail: str, report: Callable[[str], None]
+) -> bytes:
     """The one JSON object the decoder reads from standard input. It can hold secrets: it goes nowhere else."""
     try:
         metadata = json.dumps(_without_paths(_json_dict(raw_metadata))) if raw_metadata else None
     except (TypeError, ValueError):
+        report(_BAD_METADATA)
         metadata = None
     payload = {
         "content_info": json.dumps(_without_paths(info)),
@@ -350,7 +393,7 @@ def _decoder_input(info: dict[str, Any], raw_metadata: str | None, thumbnail: st
 
 def _decode_media(
     command: list[str],
-    kind: str,
+    cached_kind: str,
     media: str,
     stdin_data: bytes,
     message_id: str,
@@ -362,9 +405,8 @@ def _decode_media(
 
     A failure leaves nothing in dest_dir, also when it is the temp folder that cannot be deleted afterwards.
     """
-    # A video is only offered as its thumbnail
-    failed_kind = "thumbnail" if kind == "video" else "image"
-    names = ("thumbnail",) if kind == "video" else ("full", "thumbnail")
+    # cached_kind is "thumbnail" for a video, which is only offered as that
+    names = ("thumbnail",) if cached_kind == "thumbnail" else ("full", "thumbnail")
     exported: dict[str, object] | None = None
     try:
         with attempt_folder(f"{TEMP_PREFIX}decode-") as folder:
@@ -383,16 +425,16 @@ def _decode_media(
                 output, dest_dir, name, hashlib.sha256(data).hexdigest(),
             )
     except _MediaTooLarge:
-        return item(failed_kind, "unsupported", REASON_MEDIA_TOO_LARGE)
+        return item(cached_kind, "unsupported", REASON_MEDIA_TOO_LARGE)
     except DecodeFailure as failure:
-        return item(failed_kind, "decoder_failed", failure.reason)
+        return item(cached_kind, "decoder_failed", failure.reason)
     except PlaintextCleanupError:
         if exported is not None and exported["status"] == "resolved":
             with contextlib.suppress(OSError):
                 os.unlink(str(exported["path"]))
         raise
     if exported["status"] != "resolved":
-        return {**exported, "kind": failed_kind}
+        return {**exported, "kind": cached_kind}
     return {**exported, "image_size": image_size}
 
 
@@ -447,9 +489,9 @@ def _copy_message_file(
     try:
         info = _json_dict(row["_contentInfo"])
     except (TypeError, ValueError):
+        report("_contentInfo is not a JSON object")
         if kind == "video":
             return item(None, "unsupported", REASON_UNSUPPORTED_MESSAGE_TYPE)
-        report("_contentInfo is not a JSON object")
         return item(kind, "unsupported", REASON_MALFORMED_CONTENT_INFO)
     thumb = info.get("thumbPath") if kind != "file" else None
     if not isinstance(thumb, str) or not thumb:
@@ -483,10 +525,10 @@ def _copy_message_file(
         return item(cached_kind, "not_found", reason)
     if not decoder_command:
         return item(cached_kind, "encrypted_unsupported", REASON_ENCRYPTED_IMAGE)
-    if is_at_or_inside(dest_dir, str(get_default_line_db_dir().parent.parent)):
+    if is_at_or_inside(dest_dir, _line_folder()):
         raise ValueError("Destination must not be inside the LINE folder")
-    stdin_data = _decoder_input(info, row["_contentMetadata"], thumbnail)
-    return _decode_media(decoder_command, kind, media, stdin_data, message_id, dest_dir, expected_size, report)
+    stdin_data = _decoder_input(info, row["_contentMetadata"], thumbnail, report)
+    return _decode_media(decoder_command, cached_kind, media, stdin_data, message_id, dest_dir, expected_size, report)
 
 
 def download_message(
@@ -510,7 +552,9 @@ def download_message(
     from_other = bool(sender_id) and own_id is not None and sender_id != own_id
 
     def report(problem: str) -> None:
-        failures.append(f"LINE message {message_id} in conversation {conversation['id']}: {problem}")
+        line = f"LINE message {message_id} in conversation {conversation['id']}: {problem}"
+        if line not in failures:  # two steps can run into the same bad data
+            failures.append(line)
 
     return {
         "conversation": {key: conversation[key] for key in ("id", "name", "is_group")},

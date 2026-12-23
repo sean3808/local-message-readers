@@ -6,6 +6,7 @@ The cached files here are made up, and so is the decoder: it records how it was 
 from __future__ import annotations
 
 import _winapi
+import errno
 import json
 import sys
 import tempfile
@@ -164,6 +165,23 @@ def env(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.
     return Env(tmp_path, capsys, monkeypatch)
 
 
+def _strings(value: Any) -> list[str]:
+    """Every key and string in value, also inside JSON held in a string, with "/" separators and lower case."""
+    if isinstance(value, dict):
+        return [found for pair in value.items() for entry in pair for found in _strings(entry)]
+    if isinstance(value, list):
+        return [found for entry in value for found in _strings(entry)]
+    if not isinstance(value, str):
+        return []
+    try:
+        inner = json.loads(value)
+    except ValueError:
+        inner = None
+    if isinstance(inner, (dict, list)):
+        return _strings(inner)
+    return [value.replace("\\", "/").lower()]
+
+
 def _temp_leftovers() -> list[str]:
     return [path.name for path in Path(tempfile.gettempdir()).glob("line-reader-*")]
 
@@ -195,6 +213,7 @@ def test_the_decoder_gets_a_copy_of_the_media_folder_and_no_original_path(env: E
             "rooted": r"\\example.invalid\share\x",
             "inner": json.dumps({"thumbPath": str(env.thumb), "keep": 1}),
             "key": "fictional-value",
+            "slashes": "//fictional+encoded/value==",
         },
     )
 
@@ -207,17 +226,17 @@ def test_the_decoder_gets_a_copy_of_the_media_folder_and_no_original_path(env: E
     given = json.loads(call["stdin"])
     assert sorted(given) == ["content_info", "content_metadata", "thumbnail_file"]
     assert given["thumbnail_file"] == "small/item-1"
+    for original in (str(env.base), str(env.media)):
+        path = original.replace("\\", "/").lower()
+        assert not [found for found in _strings(call["argv"]) + _strings(call["stdin"]) if path in found]
     assert json.loads(given["content_info"]) == {
         "downloadedFileSize": len(JPEG),
         "nested": {"also": []},
         "inner": json.dumps({"keep": 1}),
         "key": "fictional-value",
+        "slashes": "//fictional+encoded/value==",
     }
     assert json.loads(given["content_metadata"]) == {"FILE_SIZE": str(len(JPEG))}
-    for original in (str(env.base), str(env.media)):
-        assert all(original.lower() not in arg.lower() for arg in call["argv"])
-        assert original.replace("\\", "\\\\").lower() not in call["stdin"].lower()
-        assert original.replace("\\", "/").lower() not in call["stdin"].lower()
     assert Path(call["source"]).parent == Path(call["cwd"]) == Path(call["output"]).parent
     assert Path(call["cwd"]).name.startswith("line-reader-decode-")
 
@@ -264,7 +283,7 @@ def _png_chunk(name: bytes, data: bytes) -> bytes:
 PNG = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", bytes(13)) + _png_chunk(b"IEND", b"")
 
 
-def _assert_nothing_exported(env: Env, out: dict) -> None:
+def _assert_nothing_exported(env: Env) -> None:
     assert env.written() == []
     assert _temp_leftovers() == []
 
@@ -273,7 +292,7 @@ def _refused(env: Env, expected: dict, message_id: str = "m1") -> dict:
     code, out = env.download(message_id)
     assert code == 1, out
     assert out["items"] == [expected]
-    _assert_nothing_exported(env, out)
+    _assert_nothing_exported(env)
     return out
 
 
@@ -469,6 +488,7 @@ def test_a_decoder_that_does_not_read_its_input_still_finishes(
     code, out = env.download("m1")
 
     assert time.monotonic() - started < 30
+    assert env.calls()[0]["stdin"] is None
     if mode == "deaf-full":
         assert code == 0, out
     else:
@@ -480,6 +500,7 @@ def test_a_temp_folder_that_cannot_be_deleted_stops_with_exit_code_3(
 ) -> None:
     monkeypatch.setattr(wechat_decoder.shutil, "rmtree", lambda *args, **kwargs: None)
     monkeypatch.setattr(wechat_decoder, "CLEANUP_SECONDS", 0)
+    _winapi.CreateJunction(str(env.record), str(env.media / "junction"))
     env.use(line_image_decoder=env.decoder("full"))
     env.image(size=len(JPEG))
 
@@ -488,6 +509,10 @@ def test_a_temp_folder_that_cannot_be_deleted_stops_with_exit_code_3(
     assert code == 3, out
     assert "delete it manually" in out["error"] and "line-reader-decode-" in out["error"]
     assert env.written() == []
+    assert out["refresh"]["status"] == "ok"
+    assert any("1 entries of the media folder" in failure for failure in out["failures"])
+    # The database snapshot could not be deleted either, and the user has to hear of it
+    assert any("Temporary snapshot could not be deleted" in failure for failure in out["failures"])
 
 
 def test_an_existing_destination_file_is_not_overwritten_by_a_decoded_one(env: Env) -> None:
@@ -597,7 +622,6 @@ def test_without_a_decoder_a_missing_thumbnail_is_a_missing_file(env: Env) -> No
 
 @pytest.mark.parametrize("where", ["configured", "containing", "linked"])
 def test_a_media_folder_of_the_configured_database_is_refused(env: Env, where: str) -> None:
-    env.use(line_image_decoder=env.decoder("full"))
     database_dir = env.media / "database" if where == "containing" else env.media
     database_dir.mkdir(exist_ok=True)
     if where == "linked":
@@ -651,3 +675,98 @@ def test_the_destination_must_be_outside_the_line_folder(env: Env) -> None:
     assert "Destination" in out["error"]
     assert list(inside.iterdir()) == []
     assert env.calls() == []
+
+
+@pytest.mark.parametrize("mode", ["thumbnail", "full", "exit"])
+@pytest.mark.parametrize("content_type", [1, 2])
+def test_unreadable_content_metadata_is_listed_once(env: Env, content_type: int, mode: str) -> None:
+    env.use(line_image_decoder=env.decoder(mode))
+    env.image(content_type=content_type, metadata="not json " + SECRET)
+
+    _, out = env.download("m1")
+
+    assert json.loads(env.calls()[0]["stdin"])["content_metadata"] is None
+    [failure] = [f for f in out["failures"] if "_contentMetadata" in f]
+    assert "m1" in failure and SECRET not in failure
+
+
+@pytest.mark.parametrize("decoder", [True, False])
+def test_unreadable_content_info_of_a_video_is_listed(env: Env, decoder: bool) -> None:
+    if decoder:
+        env.use(line_image_decoder=env.decoder("thumbnail"))
+    env.add("m1", "not json " + SECRET, content_type=2)
+
+    out = _refused(env, {"kind": None, "status": "unsupported", "reason": "unsupported_message_type"})
+
+    [failure] = out["failures"]
+    assert "_contentInfo" in failure and "m1" in failure and SECRET not in failure
+
+
+def _fail_copy_writes(monkeypatch: pytest.MonkeyPatch, name: str, error: OSError, *, on_open: bool) -> None:
+    """Make writing the media copy of the file called name fail."""
+    real_open = open
+
+    class Full:
+        def __init__(self, stream: Any) -> None:
+            self.stream = stream
+
+        def __enter__(self) -> Full:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self.stream.close()
+
+        def write(self, _data: bytes) -> int:
+            raise error
+
+    def failing(path: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        target = Path(str(path))
+        if mode == "xb" and target.name == name and "source" in target.parts:
+            if on_open:
+                raise error
+            return Full(real_open(path, mode, *args, **kwargs))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", failing)
+
+
+@pytest.mark.parametrize("on_open", [True, False])
+def test_a_failed_write_to_the_temp_folder_fails_the_command(
+    env: Env, monkeypatch: pytest.MonkeyPatch, on_open: bool
+) -> None:
+    _fail_copy_writes(monkeypatch, "item-2", OSError(errno.ENOSPC, "No space left on device"), on_open=on_open)
+    env.use(line_image_decoder=env.decoder("thumbnail"))
+    env.image()
+
+    code, out = env.download("m1")
+
+    assert code == 1, out
+    assert "No space left" in out["error"]
+    assert env.calls() == []
+    _assert_nothing_exported(env)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.ENAMETOOLONG, "File name too long"), FileNotFoundError(errno.ENOENT, "No such file")],
+    ids=["name-too-long", "windows-long-path"],
+)
+def test_a_copy_whose_path_is_too_long_is_skipped(
+    env: Env, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    name = "n" * 80
+    (env.media / name).write_bytes(CACHED)
+    if isinstance(error, FileNotFoundError):
+        # Windows reports a path over its limit as not found; make the temp folder deep enough to be over it
+        deep = env.tmp_path / ("d" * 60)
+        deep.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(deep))
+    _fail_copy_writes(monkeypatch, name, error, on_open=True)
+    env.use(line_image_decoder=env.decoder("thumbnail"))
+    env.image()
+
+    code, out = env.download("m1")
+
+    assert code == 0, out
+    assert sorted(env.calls()[0]["source_files"]) == ["item-2", "small/item-1"]
+    assert any("1 entries of the media folder" in failure for failure in out["failures"])
