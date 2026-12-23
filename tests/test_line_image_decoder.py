@@ -87,8 +87,19 @@ elif mode in ("link", "linked-output"):
     if mode == "link":
         _winapi.CreateJunction(target, os.path.join(output, "full"))
     else:
-        os.rmdir(output)
-        _winapi.CreateJunction(target, output)
+        # The reader lists the temp folder while this runs. CreateJunction makes a folder and reopens it unshared,
+        # which fails while a listing has it open and leaves the plain folder behind, so try again
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                if os.path.lexists(output):
+                    os.rmdir(output)
+                _winapi.CreateJunction(target, output)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
 elif mode == "sleep":
     time.sleep(60)
 elif mode == "flood":
