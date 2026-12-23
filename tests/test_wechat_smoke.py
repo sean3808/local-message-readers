@@ -8,7 +8,6 @@ exception would print names, ids, paths or message content, so failures go throu
 """
 
 import contextlib
-import functools
 import glob
 import hashlib
 import json
@@ -23,6 +22,7 @@ from pathlib import Path
 
 import pytest
 from conftest import real_smoke_settings, settings_args
+from smoke_checks import check, counts_only, parse_output
 from wechat_cli.core.config import load_config
 from wechat_cli.core.crypto import PAGE_SZ, decrypt_page, decrypt_wal, full_decrypt
 from wechat_cli.core.key_utils import get_key_info, strip_key_metadata
@@ -34,7 +34,7 @@ KEYS = os.path.expanduser("~/.wechat-cli/all_keys.json")
 
 pytestmark = pytest.mark.skipif(
     real_smoke_settings().get("wechat") is not True or not os.path.exists(KEYS),
-    reason=f"Set wechat = true under [smoke] in settings.toml and confirm {KEYS} exists: with WeChat open, first run `uv run wechat-cli init --db-dir <xwechat_files\\<wxid>\\db_storage>`",
+    reason="Set wechat = true under [smoke] in settings.toml and confirm the WeChat keys file exists: with WeChat open, first run `uv run wechat-cli init --db-dir <xwechat_files\\<wxid>\\db_storage>`",
 )
 
 MESSAGE_KEYS = {"id", "conversation_id", "time", "timestamp", "sender_id", "sender", "is_self", "type", "text",
@@ -50,6 +50,14 @@ SAMPLE_SIZE = {"file": 20, "image": 60}
 # No decoder is configured here, so decoder_failed is not expected
 FOUND_STATUSES = {"file": {"resolved"}, "image": {"resolved", "encrypted_unsupported"}}
 FOUND_KINDS = {"file": {"file"}, "image": {"image", "thumbnail"}}
+STATUS_CODES = {"resolved", "not_found", "ambiguous", "encrypted_unsupported", "decoder_failed", "unsupported"}
+REASON_CODES = {
+    "resolved", "hardlink_db_unavailable", "no_md5_in_message", "no_hardlink_row", "file_missing",
+    "source_changed_during_copy", "symlink_rejected", "path_outside_msg_root", "dir2id_unresolved",
+    "multiple_distinct_files", "encrypted_or_unrecognized_image", "unsupported_message_type", "malformed_message_xml",
+    "decoder_not_started", "decoder_exit_nonzero", "decoder_timeout", "decoder_output_too_large", "decoder_no_output",
+    "decoder_output_not_image", "decoder_output_truncated", "decoder_md5_mismatch",
+}
 
 
 @contextlib.contextmanager
@@ -64,33 +72,6 @@ def private_folder():
             pytest.fail("a temp folder of the smoke test could not be deleted", pytrace=False)
 
 
-def counts_only(check):
-    """Report an unexpected exception by class and line only: its message may carry a path or an id."""
-
-    @functools.wraps(check)
-    def wrapper():
-        try:
-            check()
-            return
-        except Exception as e:  # noqa: BLE001
-            tb = e.__traceback__
-            lines = []
-            while tb is not None:
-                if tb.tb_frame.f_code.co_filename == __file__:
-                    lines.append(tb.tb_lineno)
-                tb = tb.tb_next
-            summary = f"unexpected {type(e).__name__} at line {lines[-1]}"
-        pytest.fail(summary, pytrace=False)
-
-    return wrapper
-
-
-def check(ok, what):
-    """Fail with `what` alone. `what` must not carry anything read from the real data."""
-    if not ok:
-        pytest.fail(what, pytrace=False)
-
-
 def run(temp, *args):
     # The reader's decrypted files go to the temp folder of this test, so other runs on this computer do not show up there
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
@@ -99,12 +80,7 @@ def run(temp, *args):
         settings = settings_args(folder, archive_path=None, profile_dir=None, backup_dest=None)
         p = subprocess.run([sys.executable, "-m", "readers.wechat", *settings, *args],
                            capture_output=True, encoding="utf-8", env=env, check=False)
-    try:
-        out = json.loads(p.stdout)
-    except ValueError:
-        out = None
-    check(isinstance(out, dict), f"{args[0]}: exit {p.returncode}, stdout is not a JSON object")
-    return p.returncode, out
+    return p.returncode, parse_output(args[0], p.returncode, p.stdout)
 
 
 def leftover_count(temp):
@@ -259,7 +235,9 @@ def _try_download(temp, message, kind):
         # Bytes are written for resolved items only, and the exit code says whether there is one
         violates = written != sorted(item["name"] for item in resolved) or (code == 0) != bool(resolved)
         found = any(item["kind"] in FOUND_KINDS[kind] and item["status"] in FOUND_STATUSES[kind] for item in items)
-        return found, violates, [f"{item['status']}/{item['reason']}" for item in items]
+        labels = [f"{item['status'] if item['status'] in STATUS_CODES else 'unknown'}/"
+                  f"{item['reason'] if item['reason'] in REASON_CODES else 'unknown'}" for item in items]
+        return found, violates, labels
     finally:
         shutil.rmtree(dest, ignore_errors=True)
 
