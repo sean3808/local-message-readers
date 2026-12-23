@@ -4,6 +4,8 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Breaking changes
 
 - **Query output moved.** The skill now writes to `%LOCALAPPDATA%\local-message-readers\query-output\` instead of `<repo>/fixtures/local/`. It holds chat content that you may delete at any time. Update permission rules or scripts that expect the old folder. The skill no longer needs to know where the clone is, and no longer runs the readers from it when they are not installed (#78).
