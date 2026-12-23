@@ -1,6 +1,7 @@
 """The message-reader skill ships in the installed package, and a release checks that it arrived intact."""
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,80 @@ def test_skill_frontmatter_values_need_no_yaml_quoting() -> None:
     assert fields["name"] == "message-reader"
     assert fields["description"].strip()
     assert [key for key, value in fields.items() if ": " in value or " #" in value] == []
+
+
+FULL_LINK = re.compile(r"""https://[^\s<>()\[\]`"']+""")
+# a Markdown link to a full URL may show the document's path, name or ADR number as its text
+NAMED_FULL_LINK = re.compile(r"\[`?(?:[\w./\\-]+(?:\.md|/)|ADR-\d+)`?\]\(https://[^\s()]+\)")
+ROOT_DOCS = "|".join(re.escape(doc.name) for doc in ROOT.glob("*.md"))
+NEEDS_A_CLONE = re.compile(
+    r"<repo>"
+    r"|\bADR-\d+"
+    r"|(?<![\w-])docs[/\\]"
+    rf"|(?<![\w./\\-])(?:\.{{0,2}}[/\\])*(?:{ROOT_DOCS})(?![\w-])"
+)
+
+
+def lines_needing_a_clone(skill_text: str) -> list[str]:
+    """The lines of SKILL.md that only make sense inside a clone of this repository."""
+    return [
+        f"line {number}: {line}"
+        for number, line in enumerate(skill_text.splitlines(), 1)
+        if NEEDS_A_CLONE.search(FULL_LINK.sub("", NAMED_FULL_LINK.sub("", line)))
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Run `uv run --project <repo> teams-reader recent`.",
+        "This is settled in ADR-0042.",
+        "See docs/adr/0042-invented.md.",
+        "See docs/adr/ for the reasons.",
+        "Read `docs/line-reader.md` first.",
+        "Read ./docs/line-reader.md first.",
+        "Read ../../docs/line-reader.md first.",
+        "Read [the guide](docs/teams-reader.md).",
+        "Read [the guide](../../docs/teams-reader.md#exit-codes).",
+        "Installation is in README.md.",
+        "Follow AGENTS.md.",
+        "See [the introduction](../../README.zh-TW.md).",
+        "See [the vocabulary](/GLOSSARY.md).",
+        "See <https://example.com/guide> and docs/line-reader.md.",
+        "[online](https://example.com/docs/a.md), local: <repo>",
+        r"Read docs\line-reader.md first.",
+        r"Read ..\..\docs\line-reader.md first.",
+        r"Installation is in ..\..\README.md.",
+        "[run <repo> docs/a.md](https://example.com/docs/a.md)",
+    ],
+)
+def test_a_line_that_needs_a_clone_is_named(line: str) -> None:
+    assert lines_needing_a_clone(f"# Invented\n\n{line}\n") == [f"line 3: {line}"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "See https://github.com/invented/project/blob/main/docs/line-reader.md for details.",
+        "See [the guide](https://github.com/invented/project/blob/main/docs/line-reader.md).",
+        "Contract: https://github.com/invented/project/blob/main/docs/adr/0042-invented.md",
+        "See [the decision](https://github.com/invented/project/blob/main/docs/adr/0042-invented.md#why).",
+        "Install as in <https://github.com/invented/project/blob/main/README.md>.",
+        "Maintenance: read `references/maintenance.md`.",
+        "See [docs/line-reader.md](https://github.com/invented/project/blob/main/docs/line-reader.md).",
+        "See [`README.md`](https://github.com/invented/project/blob/main/README.md).",
+        "See [docs/adr/](https://github.com/invented/project/tree/main/docs/adr).",
+        "See [ADR-0042](https://github.com/invented/project/blob/main/docs/adr/0042-invented.md).",
+    ],
+)
+def test_a_line_that_works_without_a_clone_is_accepted(line: str) -> None:
+    assert lines_needing_a_clone(line) == []
+
+
+def test_skill_works_without_a_clone() -> None:
+    """references/maintenance.md is not checked: its steps need a clone."""
+    text = (ROOT / "skills" / "message-reader" / "SKILL.md").read_text(encoding="utf-8")
+    assert lines_needing_a_clone(text) == []
 
 
 def installed_module(site: Path):
