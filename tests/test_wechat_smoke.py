@@ -50,14 +50,6 @@ SAMPLE_SIZE = {"file": 20, "image": 60}
 # No decoder is configured here, so decoder_failed is not expected
 FOUND_STATUSES = {"file": {"resolved"}, "image": {"resolved", "encrypted_unsupported"}}
 FOUND_KINDS = {"file": {"file"}, "image": {"image", "thumbnail"}}
-STATUS_CODES = {"resolved", "not_found", "ambiguous", "encrypted_unsupported", "decoder_failed", "unsupported"}
-REASON_CODES = {
-    "resolved", "hardlink_db_unavailable", "no_md5_in_message", "no_hardlink_row", "file_missing",
-    "source_changed_during_copy", "symlink_rejected", "path_outside_msg_root", "dir2id_unresolved",
-    "multiple_distinct_files", "encrypted_or_unrecognized_image", "unsupported_message_type", "malformed_message_xml",
-    "decoder_not_started", "decoder_exit_nonzero", "decoder_timeout", "decoder_output_too_large", "decoder_no_output",
-    "decoder_output_not_image", "decoder_output_truncated", "decoder_md5_mismatch",
-}
 
 
 @contextlib.contextmanager
@@ -237,9 +229,7 @@ def _try_download(temp, message, kind):
         # Bytes are written for resolved items only, and the exit code says whether there is one
         violates = written != sorted(item["name"] for item in resolved) or (code == 0) != bool(resolved)
         found = any(item["kind"] in FOUND_KINDS[kind] and item["status"] in FOUND_STATUSES[kind] for item in items)
-        labels = [f"{item['status'] if item['status'] in STATUS_CODES else 'unknown'}/"
-                  f"{item['reason'] if item['reason'] in REASON_CODES else 'unknown'}" for item in items]
-        return found, violates, labels
+        return found, violates, [f"{item['status']}/{item['reason']}" for item in items]
     finally:
         shutil.rmtree(dest, ignore_errors=True)
 
