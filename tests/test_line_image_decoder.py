@@ -8,7 +8,6 @@ from __future__ import annotations
 import _winapi
 import errno
 import json
-import subprocess
 import sys
 import tempfile
 import time
@@ -782,37 +781,3 @@ def test_a_copy_whose_path_is_too_long_is_skipped(
     assert code == 0, out
     assert sorted(env.calls()[0]["source_files"]) == ["item-2", "small/item-1"]
     assert any("1 entries of the media folder" in failure for failure in out["failures"])
-
-
-@pytest.mark.parametrize("repeat", range(50))
-def test_tmp_linked_output_repeated(env: Env, repeat: int) -> None:
-    test_decoder_failure(env, "linked-output", JPEG, "decoder_no_output")
-
-
-@pytest.mark.parametrize("release", [True, False])
-def test_tmp_linked_output_while_held(env: Env, release: bool) -> None:
-    command = env.decoder("linked-output")
-    source, output = env.tmp_path / "source", env.tmp_path / "output"
-    source.mkdir()
-    output.mkdir()
-    # GENERIC_READ without FILE_SHARE_DELETE: the folder cannot be removed while this is open
-    handle = _winapi.CreateFile(str(output), 0x80000000, 3, 0, 3, 0x02000000, 0)
-    process = subprocess.Popen(
-        [*command, str(source), str(output)], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
-    )
-    written = env.record / "elsewhere" / "full"
-    deadline = time.monotonic() + 30
-    while not written.exists():
-        assert time.monotonic() < deadline and process.poll() is None
-        time.sleep(0.05)
-    if release:
-        time.sleep(2)
-        assert process.poll() is None
-        _winapi.CloseHandle(handle)
-        assert process.wait(30) == 0, process.stderr.read()
-        assert output.is_junction()
-    else:
-        assert process.wait(30) != 0
-        assert "PermissionError" in process.stderr.read()
-        assert not output.is_junction()
-        _winapi.CloseHandle(handle)
