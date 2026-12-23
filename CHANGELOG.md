@@ -28,7 +28,6 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### Internal
 
 - **Smoke test failures protect private content.** LINE, Teams, and WeChat share checks that report safe failure details without printing reader output (#85).
-
 - **The WeChat post-upgrade smoke test also covers backup snapshots and `download`.** With `wechat = true` under `[smoke]`, `tests/test_wechat_smoke.py` compares the decrypted backup snapshot of every database byte for byte with the upstream decryption, and runs `download` on recent file and image messages, so a changed media layout turns the test red instead of reading as "not cached". The test keeps the reader's temp files in its own folder, so another reader running at the same time no longer turns it red (#21).
 
 ## [0.5.0] - 2026-12-22
