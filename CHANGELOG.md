@@ -20,6 +20,11 @@ Each release's notes on GitHub are this file's section for that version. `script
 - **The `message-reader` skill's description is valid YAML and says when to use the skill.** It contained an unquoted colon, so an agent with a strict loader could miss the description and never choose the skill (#82).
 - **The `message-reader` skill allows 10 minutes for a Teams or LINE refresh.** It said at least 5, and the slowest measured refresh took about that long, so an agent could cut it off (#82).
 
+### Security
+
+- **The `message-reader` skill asks before it posts an issue.** It allowed an agent to open an issue in this public repository on its own. The agent now shows the user the full text and posts it only after the user agrees.
+- **The latest release is supported, not only the latest commit on `main`.** `SECURITY.md` left out the version most people install.
+
 ### Internal
 
 - **The WeChat post-upgrade smoke test also covers backup snapshots and `download`.** With `wechat = true` under `[smoke]`, `tests/test_wechat_smoke.py` compares the decrypted backup snapshot of every database byte for byte with the upstream decryption, and runs `download` on recent file and image messages, so a changed media layout turns the test red instead of reading as "not cached". The test keeps the reader's temp files in its own folder, so another reader running at the same time no longer turns it red (#21).

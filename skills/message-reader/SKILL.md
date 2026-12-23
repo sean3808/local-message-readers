@@ -166,5 +166,5 @@ Importing the official export, reconciliation, and checks after a WeChat upgrade
 
 ## Feedback
 
-If a query flow feels awkward, slow, ambiguous, or missing a capability, open an issue (or offer to open one) at `https://github.com/sean3808/local-message-readers/issues` describing the friction and suggested improvement.
+If a query flow feels awkward, slow, ambiguous, or missing a capability, draft an issue for `https://github.com/sean3808/local-message-readers/issues` that describes the friction and a suggested improvement, and show the user the full text. Post it only after the user agrees: the repository is public, and a posted issue cannot be fully taken back.
 Use only fictional or anonymized examples — never include real conversations, names, account IDs, or machine paths.

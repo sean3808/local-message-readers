@@ -15,4 +15,5 @@ In scope: decrypted plaintext left on disk, credentials stored or logged insecur
 that sends data off the machine or writes back to WeChat, Teams or LINE, and the commit blocklist
 letting private strings through.
 
-Only the latest commit on `main` is supported.
+The latest release and the latest commit on `main` are supported. A fix ships in the next release; earlier
+releases do not get one, so update to the latest release first.
