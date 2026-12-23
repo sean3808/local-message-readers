@@ -1,5 +1,6 @@
 """Snapshot directory cleanup and the sweep of leftovers from interrupted runs (#61). All data is fictional."""
 
+import _winapi
 import json
 import os
 import sqlite3
@@ -394,7 +395,7 @@ def read_only(tmp_path):
     yield apply
     for root in (Path(tempfile.gettempdir()), tmp_path):
         for path in root.rglob("*"):
-            os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if path.is_dir() else 0))
+            os.chmod(path, stat.S_IWRITE)
 
 
 def _is_read_only(path: Path) -> bool:
@@ -455,16 +456,17 @@ def test_sweep_leaves_a_read_only_leftover_in_use_whole(read_only):
     assert (in_use / "leveldb" / "000001.ldb").read_text(encoding="utf-8") == "fictional"
 
 
-def test_removal_does_not_change_what_a_junction_points_to(tmp_path, read_only):
+@pytest.mark.parametrize("read_only_link", [False, True], ids=["writable-link", "read-only-link"])
+def test_removal_does_not_change_what_a_junction_points_to(tmp_path, read_only, read_only_link):
     target = tmp_path / "target"
     target.mkdir()
     keep = target / "keep.txt"
     keep.write_text("fictional", encoding="utf-8")
     path = _snapshot(PREFIX + "own", age=0)
     link = path / "leveldb" / "link"
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    _winapi.CreateJunction(str(target), str(link))
     try:
-        read_only(keep, target)
+        read_only(keep, target, *([link] if read_only_link else []))
         failures: list[str] = []
 
         remove_snapshot_dir(path, failures)
@@ -474,6 +476,7 @@ def test_removal_does_not_change_what_a_junction_points_to(tmp_path, read_only):
         assert _is_read_only(keep) and _is_read_only(target)
     finally:
         if os.path.lexists(link):
+            os.chmod(link, stat.S_IWRITE, follow_symlinks=False)
             os.rmdir(link)
 
 
@@ -502,26 +505,3 @@ def test_remove_snapshot_dir_removes_a_read_only_file_hard_linked_only_inside(re
 
     assert failures == []
     assert not path.exists()
-
-
-def test_removal_removes_a_read_only_junction_and_leaves_its_target(tmp_path, read_only):
-    target = tmp_path / "target"
-    target.mkdir()
-    keep = target / "keep.txt"
-    keep.write_text("fictional", encoding="utf-8")
-    path = _snapshot(PREFIX + "own", age=0)
-    link = path / "leveldb" / "link"
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
-    try:
-        read_only(keep, target, link)
-        failures: list[str] = []
-
-        remove_snapshot_dir(path, failures)
-
-        assert failures == [] and not path.exists()
-        assert keep.read_text(encoding="utf-8") == "fictional"
-        assert _is_read_only(keep) and _is_read_only(target)
-    finally:
-        if os.path.lexists(link):
-            os.chmod(link, stat.S_IWRITE, follow_symlinks=False)
-            os.rmdir(link)
