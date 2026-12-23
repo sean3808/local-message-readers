@@ -322,15 +322,32 @@ def _read_image(path: str) -> tuple[bytes, str]:
     return data, ext
 
 
+def _md5_before_conversion(path: str) -> str | None:
+    """The MD5 of the .original file a converting decoder wrote, or None when it is not a regular, non-empty file."""
+    try:
+        st = os.lstat(path)
+        if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode) or not st.st_size:
+            return None
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "md5").hexdigest()
+    except OSError:
+        return None
+
+
 def decode(command: list[str], source: str, folder: str, known_md5s: set[str]) -> tuple[str, str, str]:
     """Let the decoder turn source (a copy inside folder) into an image, and check the result.
 
+    One of known_md5s, when there are any, must be that of the output or of the output path plus ".original".
     Returns (output path, image suffix, SHA-256 of the output); raises DecodeFailure.
     """
     output = os.path.join(folder, "decoded")
     _run(command, [source, output], folder, {source: os.path.getsize(source)})
     data, ext = _read_image(output)
-    if known_md5s and hashlib.md5(data).hexdigest() not in known_md5s:
+    if (
+        known_md5s
+        and hashlib.md5(data).hexdigest() not in known_md5s
+        and _md5_before_conversion(f"{output}.original") not in known_md5s
+    ):
         raise DecodeFailure(REASON_MD5_MISMATCH)
     return output, ext, hashlib.sha256(data).hexdigest()
 
