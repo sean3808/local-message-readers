@@ -179,7 +179,7 @@ Teams 會清掉舊的快取，所以封存值得備份。每週的排程會刷�
 
 - **其他 agent：** 讓 agent 讀印出的資料夾裡的 `SKILL.md`，或把內容貼進 agent 的指示裡。
 
-從任何資料夾，agent 都用已安裝的指令 `wechat-reader ...`、`teams-reader ...` 與 `line-reader ...` 執行 reader，不需要知道 `<repo>` 在哪裡。查詢輸出會寫進 `%LOCALAPPDATA%\local-message-readers\query-output\`。這些檔案含有聊天內容，你可以隨時刪除。每個指令與參數的完整說明在 `AGENTS.md`。
+從任何資料夾，agent 都用已安裝的指令 `wechat-reader ...`、`teams-reader ...` 與 `line-reader ...` 執行 reader，不需要知道 `<repo>` 在哪裡。查詢輸出會寫進 `%LOCALAPPDATA%\local-message-readers\query-output\`。這些檔案含有聊天內容，你可以隨時刪除。每個指令與參數的完整說明在 `docs/wechat-reader.md`、`docs/teams-reader.md` 與 `docs/line-reader.md`。
 
 ## 隱私
 
