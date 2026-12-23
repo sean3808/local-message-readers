@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import time
@@ -262,6 +263,23 @@ elif mode.startswith("original-"):
             import _winapi
 
             _winapi.CreateJunction(target, original)
+
+if mode == "ok" or mode.startswith("original-"):
+    # What is at <output path>.original now, so the test can see that the case it names was really set up
+    path, md5 = output + ".original", None
+    if os.path.islink(path):
+        kind = "symlink"
+    elif os.path.isjunction(path):
+        kind = "junction"
+    elif os.path.isdir(path):
+        kind = "folder"
+    elif os.path.isfile(path):
+        kind = "file"
+        with open(path, "rb") as f:
+            md5 = hashlib.md5(f.read()).hexdigest()
+    else:
+        kind = "missing"
+    write(os.path.join(record, "original.json"), json.dumps([kind, md5]).encode())
 """
 
 
@@ -272,6 +290,21 @@ def _sealed(mode: str, payload: bytes = JPEG) -> bytes:
 def _before_conversion(payload: bytes = JPEG) -> bytes:
     """What the fake decoder's original- modes put in the .original file: not an image of an accepted format."""
     return b"before conversion " + payload
+
+
+def _assert_original(env: Env, mode: str) -> None:
+    """The fake decoder left at <output path>.original what its mode says it does."""
+    kind, md5 = json.loads((env.tmp_path / "record" / "original.json").read_text(encoding="utf-8"))
+    files = {"original-ok": _before_conversion(), "original-other": b"another image", "original-empty": b""}
+    if mode in files:
+        assert (kind, md5) == ("file", hashlib.md5(files[mode]).hexdigest())
+    elif mode == "original-link":
+        # Only a symlink can be read through, so only it shows that the reader does not follow links:
+        # GitHub's runners can create one; an account without that right gets a junction
+        assert kind in (("symlink",) if os.environ.get("GITHUB_ACTIONS") else ("symlink", "junction"))
+        assert (env.tmp_path / "record" / "elsewhere").read_bytes() == _before_conversion()
+    else:
+        assert kind == {"ok": "missing", "original-folder": "folder"}[mode]
 
 
 def _decoder(env: Env) -> list[str]:
@@ -520,8 +553,8 @@ def test_decoded_image_is_checked_against_a_known_md5(env: Env, md5_attribute: s
         assert _temp_leftovers() == []
 
 
-def _medium_with_known_md5(env: Env, mode: str, of: bytes) -> None:
-    md5 = hashlib.md5(of).hexdigest()
+def _medium_with_known_md5(env: Env, mode: str, known_content: bytes) -> None:
+    md5 = hashlib.md5(known_content).hexdigest()
     env.file("medium", _sealed(mode))
     env.hardlink(md5, f"{NAME}.dat")
     env.message(f'<msg><img md5="{md5}" /></msg>')
@@ -539,6 +572,7 @@ def _assert_medium_exported(env: Env, **settings) -> None:
 def test_converted_output_is_accepted_when_the_original_has_the_known_md5(env: Env) -> None:
     _medium_with_known_md5(env, "original-ok", _before_conversion())
     _assert_medium_exported(env, wechat_image_decoder=_decoder(env))
+    _assert_original(env, "original-ok")
 
 
 @pytest.mark.parametrize(
@@ -549,6 +583,7 @@ def test_converted_output_is_accepted_when_the_original_has_the_known_md5(env: E
 def test_converted_output_without_a_usable_original_is_a_mismatch(env: Env, mode: str) -> None:
     _medium_with_known_md5(env, mode, _before_conversion())
     _assert_failed_cleanly(env, "decoder_md5_mismatch", wechat_image_decoder=_decoder(env))
+    _assert_original(env, mode)
 
 
 @pytest.mark.parametrize(
@@ -557,6 +592,7 @@ def test_converted_output_without_a_usable_original_is_a_mismatch(env: Env, mode
 def test_output_with_the_known_md5_needs_no_original(env: Env, mode: str) -> None:
     _medium_with_known_md5(env, mode, JPEG)
     _assert_medium_exported(env, wechat_image_decoder=_decoder(env))
+    _assert_original(env, mode)
 
 
 @pytest.mark.parametrize("mode", ["original-ok", "original-other", "original-folder"])
@@ -564,6 +600,7 @@ def test_original_is_ignored_when_no_md5_is_known(env: Env, mode: str) -> None:
     env.file("medium", _sealed(mode))
     env.message()
     _assert_medium_exported(env, wechat_image_decoder=_decoder(env))
+    _assert_original(env, mode)
 
 
 def test_the_original_counts_towards_the_size_limit(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
