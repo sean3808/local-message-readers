@@ -17,7 +17,7 @@ import pytest
 from smoke_checks import check
 
 from readers.line.db import TEMP_PREFIX
-from readers.line.download import _SAVED_PATH_KEYS, _check_source, _json_dict
+from readers.line.download import _SAVED_PATH_KEYS, _check_source, _json_dict, _original_size
 from readers.line.extract import read_message_row
 from readers.safe_copy import hash_file
 
@@ -42,17 +42,23 @@ def private_folder():
 
 
 def _saved_path(row):
-    """The saved copy that the reader would accept as a source for this message row, or None."""
+    """The saved copy that the reader would accept as a source for this message row, or None.
+
+    A copy without the original's size is refused by the reader, which may then use the original of a sent
+    file: that download would not be a copy of the saved file.
+    """
     try:
         info = _json_dict(row["_contentInfo"])
     except (TypeError, ValueError):
         return None
+    size = _original_size(row["_contentMetadata"], info, lambda problem: None)
     for key in _SAVED_PATH_KEYS:
         raw = info.get(key)
         if isinstance(raw, str) and raw:
             path, _ = _check_source(raw, None)
-            if path is not None:
-                return path
+            with contextlib.suppress(OSError):
+                if path is not None and os.stat(path).st_size == size:
+                    return path
     return None
 
 
@@ -73,7 +79,7 @@ def saved_candidates(conn, messages):
 def _try_download(temp, download, message, saved):
     """Download one candidate and compare the copy with the saved file by hash.
 
-    Returns (verified, violates_contract, outcome labels: status and reason codes, then identical or different).
+    Returns (verified, differs, violates_contract, outcome labels: status and reason codes, then identical or different).
     """
     dest = Path(tempfile.mkdtemp(dir=temp))
     try:
@@ -85,10 +91,10 @@ def _try_download(temp, download, message, saved):
         violates = written != sorted(item["name"] for item in resolved) or (code == 0) != bool(resolved)
         labels = ["error"] if items is None else [f"{item['status']}/{item['reason']}" for item in items]
         if violates or not resolved:
-            return False, violates, labels
+            return False, False, violates, labels
         expected, _ = hash_file(saved)
         identical = all(hash_file(str(dest / item["name"]))[0] == expected for item in resolved)
-        return identical, violates, [*labels, "identical" if identical else "different"]
+        return identical, not identical, violates, [*labels, "identical" if identical else "different"]
     finally:
         shutil.rmtree(dest, ignore_errors=True)
 
@@ -102,14 +108,15 @@ def verify_downloads(temp, candidates, download):
     started = time.monotonic()
     tried, verified = dict.fromkeys(candidates, 0), dict.fromkeys(candidates, 0)
     outcomes = {kind: Counter() for kind in candidates}
-    violations = 0
+    violations, differs = 0, False
     for kind, found in candidates.items():
         for message, saved in found:
             if verified[kind] >= WANTED:
                 break
-            matched, violates, labels = _try_download(temp, download, message, saved)
+            matched, mismatched, violates, labels = _try_download(temp, download, message, saved)
             tried[kind] += 1
             verified[kind] += matched
+            differs = differs or mismatched
             violations += violates
             outcomes[kind].update(labels)
     leftovers = len(glob.glob(os.path.join(glob.escape(str(temp)), TEMP_PREFIX + "*")))
@@ -120,7 +127,6 @@ def verify_downloads(temp, candidates, download):
     )
     summary += f"; contract violations {violations}; leftovers {leftovers}; {time.monotonic() - started:.1f} s"
     print(f"\ndownload check: {summary}")
-    differs = any(outcome["different"] for outcome in outcomes.values())
     unverified = any(found and not verified[kind] for kind, found in candidates.items())
     check(not (differs or unverified or violations or leftovers), f"download check: {summary}")
     if not any(candidates.values()):

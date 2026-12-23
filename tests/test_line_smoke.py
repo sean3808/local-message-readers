@@ -155,6 +155,6 @@ def test_download_copies_saved_files(monkeypatch: pytest.MonkeyPatch) -> None:
         # The settings file of these commands names no line_image_decoder
         def download(message: dict[str, Any], dest: Path) -> tuple[int, dict[str, Any]]:
             return _run_cli(archive_path, "download", message["id"],
-                            "--conversation", message["conversation_id"], "--to", str(dest))
+                            "--conversation", message["conversation_id"], "--to", str(dest), "--no-refresh")
 
         verify_downloads(temp, candidates, download)

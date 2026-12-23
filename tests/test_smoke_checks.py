@@ -237,20 +237,26 @@ def test_saved_candidates_take_the_saved_copies_of_files_and_images(tmp_path):
     conn.execute(
         "CREATE TABLE _message (_id, _chatId, _from, _createdTime, _contentType, _contentMetadata, _contentInfo)"
     )
+    size = json.dumps({"FILE_SIZE": str(saved.stat().st_size)})
     rows = {
-        "saved": {"downloadedPath": str(saved)},
-        "gone": {"downloadedPath": str(tmp_path / "gone.pdf")},
-        "sent-only": {"originalPath": str(saved)},
+        "saved": ("file", {"downloadedPath": str(saved)}, size),
+        "photo": ("image", {"downloadedPath": str(saved)}, size),
+        "gone": ("file", {"downloadedPath": str(tmp_path / "gone.pdf")}, size),
+        "sent-only": ("file", {"originalPath": str(saved)}, size),
+        # The reader refuses these copies, and may use the original of a sent file instead
+        "edited": ("file", {"downloadedPath": str(saved), "originalPath": str(saved)}, json.dumps({"FILE_SIZE": "1"})),
+        "unknown-size": ("file", {"downloadedPath": str(saved)}, None),
     }
-    for message_id, info in rows.items():
+    for message_id, (kind, info, metadata) in rows.items():
         conn.execute(
-            "INSERT INTO _message VALUES (?, 'chat', '', 0, 14, NULL, ?)", (message_id, json.dumps(info))
+            "INSERT INTO _message VALUES (?, 'chat', '', 0, ?, ?, ?)",
+            (message_id, {"file": 14, "image": 1}[kind], metadata, json.dumps(info)),
         )
-    messages = [{"id": message_id, "conversation_id": "chat", "type": "file"} for message_id in rows]
+    messages = [{"id": message_id, "conversation_id": "chat", "type": kind} for message_id, (kind, _, _) in rows.items()]
     found = saved_candidates(conn, messages)
     conn.close()
     assert [(message["id"], path) for message, path in found["file"]] == [("saved", str(saved))]
-    assert found["image"] == []
+    assert [(message["id"], path) for message, path in found["image"]] == [("photo", str(saved))]
 
 
 def test_line_smoke_without_a_conversation_id_skips_naming_both_keys(tmp_path):
