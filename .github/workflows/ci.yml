@@ -42,7 +42,7 @@ jobs:
 
       # Real-data smoke tests skip themselves when [smoke] is not configured.
       - name: Tests
-        run: uv run pytest -v tests/test_line_image_decoder.py -k tmp_
+        run: uv run pytest -q
 
   package:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
