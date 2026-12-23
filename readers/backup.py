@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -522,6 +523,8 @@ def collect_wechat(root: Path, key: Path, destination: Path) -> tuple[int, list[
             target = destination / (Path("all_keys.json") if source == key else Path(account.name) / source.relative_to(account))
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+            # copy2 keeps the read-only attribute, which would stop the leftover sweep (and the rmtree above) from deleting it
+            os.chmod(target, stat.S_IMODE(target.stat().st_mode) | stat.S_IWRITE)
         if (before, db_files, folders) == inventory():
             break
     else:

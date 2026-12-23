@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -190,6 +191,46 @@ def test_backup_removes_the_staging_folder_of_a_killed_run(tmp_path: Path) -> No
 
     again, _ = backup.execute_backup(config, adapters)
     assert "leftover_snapshots" not in again
+
+
+def test_killed_backup_with_a_read_only_source_is_still_removed(tmp_path: Path) -> None:
+    config, adapters = _backup_inputs(tmp_path)
+    account = config.wechat_root / "wxid_demo"
+    (account / "db_storage").mkdir(parents=True)
+    (account / "msg").mkdir()
+    source = account / "msg" / "fictional.txt"
+    source.write_text("fictional", encoding="utf-8")
+    config.wechat_key.write_text("fictional", encoding="utf-8")
+    os.chmod(source, stat.S_IREAD)
+    code = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from readers import backup\n"
+        "archive, dest, root, key = map(Path, sys.argv[1:])\n"
+        "def collect(wechat_root, wechat_key, destination):\n"
+        "    backup.collect_wechat(wechat_root, wechat_key, destination)\n"
+        "    print(destination.parent, flush=True)\n"
+        "    time.sleep(60)\n"
+        "backup.execute_backup(\n"
+        "    backup.BackupConfig(archive_path=archive, dest_dir=dest, wechat_root=root, wechat_key=key),\n"
+        "    backup.BackupAdapters(refresh=lambda a: (True, 'ok'), read_password=lambda: 'StrongPass123!',\n"
+        "                          find_7z=lambda: Path('7z.exe'), collect_wechat=collect))\n"
+    )
+    paths = [config.archive_path, config.dest_dir, config.wechat_root, config.wechat_key]
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, *map(str, paths)], stdout=subprocess.PIPE, text=True, encoding="utf-8"
+    )
+    left = Path(child.stdout.readline().strip())
+    child.kill()
+    child.communicate()
+    assert (left / "wechat" / "wxid_demo" / "msg" / "fictional.txt").exists()
+
+    os.utime(left, (0, 0))
+    report, _ = backup.execute_backup(replace(config, dest_dir=None), adapters)
+
+    assert report["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+    assert not list(Path(tempfile.gettempdir()).glob(backup.STAGING_PREFIX + "*"))
+    assert not source.stat().st_mode & stat.S_IWRITE  # only the staged copy is changed
 
 
 def test_failed_backup_still_sweeps_and_reports(tmp_path: Path) -> None:

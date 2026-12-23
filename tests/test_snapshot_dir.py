@@ -19,6 +19,7 @@ from readers.refresh import RefreshOutcome, run_refresh
 from readers.snapshot_dir import LEFTOVER_MIN_AGE_SECONDS, remove_snapshot_dir, sweep_leftovers
 from readers.teams.cli import main as teams_main
 from readers.teams.snapshot import SnapshotError, ingest_cache, read_cache_messages
+from readers.wechat_decoder import attempt_folder
 from readers.wechat_store import TEMP_PREFIX as WECHAT_PREFIX
 from readers.wechat_store import PlaintextCleanupError
 
@@ -312,7 +313,9 @@ def test_wechat_command_removes_the_folder_of_a_killed_run(tmp_path, capsys):
 
 
 def test_wechat_sweep_covers_decoder_folders_and_leaves_the_rest_whole(tmp_path, capsys):
-    decoder = _snapshot(WECHAT_PREFIX + "decode-old", age=OLD)
+    with attempt_folder() as folder:
+        decoder_name = Path(folder).name  # the name production gives a decoder folder
+    decoder = _snapshot(decoder_name, age=OLD)
     recent = _snapshot(WECHAT_PREFIX + "recent", age=RECENT)
     other = _snapshot(PREFIX + "old", age=OLD)
     in_use = _snapshot(WECHAT_PREFIX + "in-use", age=OLD)
