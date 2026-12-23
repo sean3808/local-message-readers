@@ -183,13 +183,17 @@ def test_an_image_the_user_saved_is_copied(source):
 
     assert code == 0, out
     assert (out["message_type"], out["items"][0]["kind"]) == ("image", "image")
+    assert "image_size" not in out["items"][0]
     assert (source.dest / "photo.jpg").read_bytes() == CONTENT
 
 
 @pytest.mark.parametrize("content_type", [0, 1, 2, 3])
 def test_other_messages_are_unsupported(source, content_type):
     original = source.file("sent.jpg")
-    info = {"path": str(original), "originalPath": str(original), "thumbPath": str(original)}
+    info = {"path": str(original), "originalPath": str(original)}
+    # An image or video with a thumbPath is cached media: test_line_image_decoder.py
+    if content_type in (0, 3):
+        info["thumbPath"] = str(original)
     item = source.refused("m1", info, content_type=content_type)
     assert (item["status"], item["reason"]) == ("unsupported", "unsupported_message_type")
 

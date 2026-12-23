@@ -44,7 +44,7 @@ Reads LINE messages and files saved on this computer through the same cumulative
 - Files: `uv run line-reader download <message-id> --conversation <conversation> --to <dir>`.
 - Smoke test: `uv run pytest tests/test_line_smoke.py`.
 
-Read `docs/line-reader.md` before changing the LINE reader, relying on an output field, exit code or reason code, using chat folders or official accounts, downloading files, or running the smoke test.
+Read `docs/line-reader.md` before changing the LINE reader, relying on an output field, exit code or reason code, using chat folders or official accounts, downloading files, or running the smoke test; `docs/line-image-decoder.md` before changing or writing an image decoder.
 
 ## Skill
 
@@ -63,7 +63,7 @@ A problem that loses no message (a degraded field whose message was kept, a dama
 
 ## Leftover snapshots
 
-`teams-reader` and `line-reader` copy the local data into a temp directory for each refresh and delete it at the end. `wechat-reader` keeps decrypted data in `wechat-reader-*` directories (decoded images in `wechat-reader-decode-*`), and the backup stages unencrypted copies in a `local-readers-backup-*` directory. A terminated run cannot delete its directory, so a later run first deletes directories with its own prefix that are over an hour old and not in use (`readers/snapshot_dir.py`), and reports them as `leftover_snapshots` (`{"removed", "not_removed"}`, absent when there were none). A directory that cannot be deleted is listed in `not_removed` and does not change the result or the exit code.
+`teams-reader` and `line-reader` copy the local data into a temp directory for each refresh and delete it at the end. `wechat-reader` keeps decrypted data in `wechat-reader-*` directories (decoded images in `wechat-reader-decode-*`; those of the LINE image decoder are `line-reader-decode-*`), and the backup stages unencrypted copies in a `local-readers-backup-*` directory. A terminated run cannot delete its directory, so a later run first deletes directories with its own prefix that are over an hour old and not in use (`readers/snapshot_dir.py`), and reports them as `leftover_snapshots` (`{"removed", "not_removed"}`, absent when there were none). A directory that cannot be deleted is listed in `not_removed` and does not change the result or the exit code.
 
 - `teams-reader`, `line-reader` (`teams-reader-`, `line-reader-`): swept by a refresh and reported in `refresh.leftover_snapshots` (at the top level for `repair-fffd`).
 - `wechat-reader` (`wechat-reader-`): swept by every command whose arguments are valid, before the store is opened; reported at the top level, also when the command then fails.
