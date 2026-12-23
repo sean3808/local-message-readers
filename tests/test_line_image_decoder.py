@@ -783,3 +783,8 @@ def test_a_copy_whose_path_is_too_long_is_skipped(
     assert code == 0, out
     assert sorted(env.calls()[0]["source_files"]) == ["item-2", "small/item-1"]
     assert any("1 entries of the media folder" in failure for failure in out["failures"])
+
+
+@pytest.mark.parametrize("repeat", range(50))
+def test_tmp_link_repeated(env: Env, repeat: int) -> None:
+    test_decoder_failure(env, "link", JPEG, "decoder_no_output")
