@@ -22,6 +22,7 @@ from readers.line.sync import LineRefreshError, refresh_line
 from readers.refresh import validate_refresh_flags
 from readers.settings import get_setting
 from readers.settings import configure as configure_settings
+from readers.wechat_store import PlaintextCleanupError
 
 
 class AmbiguousConversation(ValueError):
@@ -29,6 +30,14 @@ class AmbiguousConversation(ValueError):
         ids = ", ".join(c["id"] for c in candidates)
         super().__init__(f"Conversation name '{name}' matches multiple conversations; specify one by id: {ids}")
         self.alternatives = [{"id": c["id"], "last_time": c["last_time"] or None} for c in candidates]
+
+
+class DecoderCleanupError(Exception):
+    """A temp folder of the decoder could not be deleted; report holds what the run had found out until then."""
+
+    def __init__(self, error: PlaintextCleanupError, report: dict[str, Any]):
+        super().__init__(str(error))
+        self.report = report
 
 
 def _resolve_conversation(archive: Archive, conversation_arg: str) -> dict[str, Any]:
@@ -62,7 +71,7 @@ def _parser() -> argparse.ArgumentParser:
     d = sub.add_parser(
         "download",
         parents=[sub_common],
-        help="Copy the file that LINE Desktop saved on this computer for a message",
+        help="Copy the file that LINE Desktop saved for a message, or decode its cached image with your decoder",
     )
     d.add_argument("message_id", metavar="message-id", help="Message id as reported by messages")
     d.add_argument("--conversation", required=True, help="Conversation name or id")
@@ -94,6 +103,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         result = {"error": str(exc), "alternatives": exc.alternatives}
     except ValueError as exc:
         result = {"error": str(exc)}
+    except PlaintextCleanupError as exc:
+        raise DecoderCleanupError(exc, {"refresh": refresh, "failures": failures}) from None
     return {**result, "refresh": refresh, "failures": failures}
 
 
@@ -103,7 +114,13 @@ def _download(args: argparse.Namespace, archive: Archive, failures: list[str]) -
     cache_path = get_line_key_cache_path(archive.db_path)
     with open_line_snapshot(resolve_line_db_path(args.db_path), cache_path=cache_path, failures=failures) as conn:
         return download_message(
-            conn, conversation, args.message_id, args.to_dir, db_path=args.db_path, failures=failures
+            conn,
+            conversation,
+            args.message_id,
+            args.to_dir,
+            db_path=args.db_path,
+            decoder_command=get_setting("line_image_decoder"),
+            failures=failures,
         )
 
 
@@ -164,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     except LineRefreshError as e:
         result = {"error": str(e), "refresh": e.refresh, "failures": e.failures}
         code = 1
+    except DecoderCleanupError as e:
+        result, code = {"error": str(e), **e.report}, 3
     except Exception as e:  # noqa: BLE001
         result = {"error": str(e)}
         code = 1

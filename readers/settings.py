@@ -28,6 +28,7 @@ _SCHEMA = {
     "teams_exclude_conversations": list[str],
     "line_exclude_conversations": list[str],
     "line_include_official_conversations": list[str],
+    "line_image_decoder": list[str],
     "commit_blocklist": str,
     "commit_blocklist_public": list[str],
     "smoke": {

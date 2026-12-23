@@ -46,19 +46,32 @@ Incremental reads: LINE `recent` returns the oldest messages strictly after `--s
 
 ## File download
 
-File download (`download <message-id> --conversation <conversation> --to <dir>`): take `id` from `messages`/`search`/`recent` output. Copies what LINE Desktop has saved on this computer and fetches nothing from LINE's servers. Covered: files the user saved or sent from this computer, and images the user saved. Not covered: files never downloaded here (the user can save the file in LINE Desktop and try again), any other image, video or audio message, encrypted cached media (#79), and anything on network or mapped drives or behind links (reparse points). A message from someone else uses only the saved copy. The message is looked up in a fresh snapshot, and no path is stored in the Archive.
+File download (`download <message-id> --conversation <conversation> --to <dir>`): take `id` from `messages`/`search`/`recent` output. Copies what LINE Desktop has saved on this computer and fetches nothing from LINE's servers. Covered: files the user saved or sent from this computer, images the user saved, and, only through a decoder the user provides, a part of the cached images and video thumbnails (see Cached images and video thumbnails). Not covered: files never downloaded here (the user can save the file in LINE Desktop and try again), video bodies, audio, cached media the decoder cannot handle, and anything on network or mapped drives or behind links (reparse points). A message from someone else uses only the saved copy. The message is looked up in a fresh snapshot, and no path is stored in the Archive.
+
+### Cached images and video thumbnails
+
+LINE Desktop caches images and video thumbnails in a form that cannot be viewed. The setting `line_image_decoder` names a local command that may turn them into images; none ships with this project, and only a part of the cached media can be decoded. The contract is in `docs/line-image-decoder.md`.
+
+- An image the user saved, and `download` accepts, wins; the decoder is not called. With the setting set, that item also has `image_size: "full"`. A saved copy that is rejected is named in `failures` and the decoder is tried.
+- Otherwise the decoder is called for an image or video whose message data names a thumbnail. `image_size` says what came back: `full`, or `thumbnail` (`kind: "thumbnail"`). A video only gives a thumbnail. **A thumbnail is not the image.**
+- Without a decoder, cached media whose thumbnail is there is `encrypted_unsupported` / `encrypted_or_unrecognized_image`.
+- A decoder failure is `decoder_failed` with a `decoder_*` reason, and nothing is written to `--to`.
+
+A video, or an image without a saved copy, whose data names no thumbnail is `unsupported_message_type`.
 
 ### Safety of the copy
 
-`--to` must exist and be outside `%LOCALAPPDATA%\LINE\Data` and the folder of a database configured elsewhere; files inside those folders are not copied either. The source must be a stable regular file of the original's size (a copy of another size, or an unknown original size, is refused), and nothing is overwritten (` (1)` suffixes). As with WeChat (see `docs/wechat-reader.md > Safety of the copy`), check-to-open races are not covered.
+`--to` must exist and be outside `%LOCALAPPDATA%\LINE\Data` and the folder of a database configured elsewhere; files inside those folders are not copied either. The source must be a stable regular file; a saved copy or a `full` image must have the original's size (another size, or an unknown original size, is refused), and nothing is overwritten (` (1)` suffixes). As with WeChat (see `docs/wechat-reader.md > Safety of the copy`), check-to-open races are not covered.
+
+The one exception to not reading inside the LINE folder is the decoder: the media folder of the requested message (three folders below `%LOCALAPPDATA%\LINE`, taken from the path of its thumbnail) is copied into a temporary folder `line-reader-decode-*`. A path outside `%LOCALAPPDATA%\LINE`, one that is too shallow or goes through a link, or a media folder that is, is inside or contains a database folder is refused. Links inside the folder are not followed; entries left out are counted in `failures`. A media folder above 1 GiB is not copied (`media_folder_too_large`). Originals are only opened for reading, nothing is written in the LINE folder (`--to` inside `%LOCALAPPDATA%\LINE` is refused when the decoder is to run), and the temporary folder is deleted afterwards (if it cannot be, the command exits `3` and names it).
 
 ## Download JSON contract
 
-Download JSON contract: `{"conversation": {id, name, is_group}, "message_id": "<id>", "time": "<iso>", "timestamp": <number>, "message_type": "...", "items": [{"kind": "file|image|null", "status": "resolved|not_found|unsupported", "reason": "...", ...}], "refresh": {...}, "failures": []}` (`name`, `path`, `size` are included only when `status == "resolved"`; `never_downloaded` adds `hint`).
+Download JSON contract: `{"conversation": {id, name, is_group}, "message_id": "<id>", "time": "<iso>", "timestamp": <number>, "message_type": "...", "items": [{"kind": "file|image|thumbnail|null", "status": "resolved|not_found|unsupported|encrypted_unsupported|decoder_failed", "reason": "...", ...}], "refresh": {...}, "failures": []}` (`name`, `path`, `size` are included only when `status == "resolved"`; `never_downloaded` adds `hint`; a resolved image or thumbnail handled with a decoder, or produced by it, has `image_size`: `full|thumbnail`).
 
-Exit code is `0` iff the item is `resolved`; otherwise `1` (still printing the JSON above, or `{"error": "..."}` with `alternatives` for an ambiguous conversation name).
+Exit code is `0` iff the item is `resolved`; `3` when a temporary folder of the decoder cannot be deleted; otherwise `1` (still printing the JSON above, or `{"error": "..."}` with `alternatives` for an ambiguous conversation name).
 
-Reason codes: `resolved`, `never_downloaded`, `file_missing`, `size_differs_from_original`, `original_size_unknown`, `unsupported_message_type`, `unsafe_path_rejected`, `symlink_rejected`, `path_inside_line_data`, `source_changed_during_copy`, `malformed_content_info`.
+Reason codes: `resolved`, `never_downloaded`, `file_missing`, `size_differs_from_original`, `original_size_unknown`, `unsupported_message_type`, `unsafe_path_rejected`, `symlink_rejected`, `path_inside_line_data`, `source_changed_during_copy`, `malformed_content_info`, `encrypted_or_unrecognized_image`, `media_folder_too_large`, and the `decoder_*` reasons of `docs/line-image-decoder.md`.
 
 ## Smoke test
 

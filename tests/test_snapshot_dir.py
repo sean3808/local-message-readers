@@ -16,6 +16,7 @@ from wechat_fakes import FakeWeChatStore
 
 from readers import wechat
 from readers.archive import Archive
+from readers.line.db import TEMP_PREFIX as LINE_PREFIX
 from readers.refresh import RefreshOutcome, run_refresh
 from readers.snapshot_dir import LEFTOVER_MIN_AGE_SECONDS, remove_snapshot_dir, sweep_leftovers
 from readers.teams.cli import main as teams_main
@@ -368,3 +369,12 @@ def test_wechat_invalid_arguments_do_not_sweep(capsys):
     code, out = _wechat(capsys, lambda: nullcontext(None), "conversations", "--limit", "0")
     assert code == 1 and "leftover_snapshots" not in out
     assert old.exists()
+
+
+def test_the_line_sweep_covers_decoder_folders():
+    with attempt_folder("line-reader-decode-") as folder:
+        name = Path(folder).name
+    old = _snapshot(name, age=OLD)
+
+    assert sweep_leftovers(LINE_PREFIX).removed == 1
+    assert not old.exists()

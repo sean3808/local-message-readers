@@ -153,12 +153,17 @@ Done when: every channel queried is either not behind, or its reminder has been 
 - An ambiguous LINE conversation name returns an error with candidate IDs and times in `alternatives`. Select the intended conversation by ID.
 - LINE `recent` keeps the oldest messages strictly after the cursor and may exceed `--limit` to include all messages tied at the page boundary. Continue with the last `time` unchanged. After a partial or failed refresh, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. For messages added later with send times at or before the cursor, restart from an earlier time.
 
-**Files and images**: `line-reader download <message-id> --conversation <conversation> --to <folder>` copies what LINE Desktop has saved on this computer: a file the user saved or sent from this computer, or an image the user saved. Take `message-id` (`id`) from `messages`/`search`/`recent` output; `<folder>` must exist and be outside the LINE data folders. Nothing is fetched from LINE's servers. Check the item's `status` and `reason`:
+**Files and images**: `line-reader download <message-id> --conversation <conversation> --to <folder>` copies what LINE Desktop has saved on this computer: a file the user saved or sent from this computer, or an image the user saved. Cached images and video thumbnails are exported only through a decoder the user configured (`line_image_decoder` in the settings file; none ships, only a part of the cached media can be decoded, contract: https://github.com/sean3808/local-message-readers/blob/main/docs/line-image-decoder.md). Video bodies are never provided. Take `message-id` (`id`) from `messages`/`search`/`recent` output; `<folder>` must exist and be outside the LINE folders. Nothing is fetched from LINE's servers. An image item with `image_size` says whether it is `full` or `thumbnail`. **When you looked at a thumbnail (`image_size` = `thumbnail`), say so in your reply**; never present it as the image or the video. Check the item's `status` and `reason`:
 
 - `never_downloaded`: ask the user to save the file in LINE Desktop, then run the command again.
-- `unsupported_message_type`: an image the user has not saved, or any other image, video or audio message. Saving an image in LINE Desktop makes it downloadable; for the others report "not provided by the reader", which includes LINE's encrypted cached media.
-- `size_differs_from_original` or `original_size_unknown`: no copy was made, because it could not be shown to be the original (for example the saved file was edited). Tell the user.
-- Any other reason (the saved copy is gone, or is on a network or mapped drive or behind a link): report it; the user can save the file again to a folder on a local drive.
+- `encrypted_unsupported`: cached media and no decoder configured. Saving an image in LINE Desktop makes it downloadable; for a video report "not provided by the reader".
+- `decoder_failed`: the configured decoder failed (`reason` says how). Nothing was written; the user can save an image in LINE Desktop instead.
+- `unsupported_message_type`: an audio message, or an image or video with nothing to export. Saving an image in LINE Desktop makes it downloadable; for the others report "not provided by the reader".
+- `media_folder_too_large`: the cached media of that conversation is above the limit, so the decoder was not run.
+- `size_differs_from_original` or `original_size_unknown`: no copy was made, because it could not be shown to be the original (for example the saved file was edited, or the decoder's full image has another size). Tell the user.
+- Any other reason (the saved copy or the cached thumbnail is gone, or is on a network or mapped drive or behind a link): report it; the user can save the file again to a folder on a local drive.
+
+Exit code `3` means a temporary folder with chat content could not be deleted: tell the user the path in `error`.
 
 ## Maintenance and upgrades
 

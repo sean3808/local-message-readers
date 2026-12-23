@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### New
+
+- **`line-reader download` can export cached LINE images through a decoder you configure.** The new setting `line_image_decoder` names a local command that gets a copy of the conversation's cached media and the message data, and writes one full-size image or thumbnail; the reader checks it before copying it to `--to`, and `image_size` says which it is. It covers only a part of the cached images and video thumbnails, and no video bodies. No decoder ships with this project; the contract is in `docs/line-image-decoder.md`. Without the setting, cached media is now reported as `encrypted_unsupported` instead of `unsupported_message_type` (#97).
+
 ### Internal
 
 - **Smoke test failures protect private content.** LINE, Teams, and WeChat share checks that report safe failure details without printing reader output (#85).

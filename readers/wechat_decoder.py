@@ -1,7 +1,8 @@
-"""Run the image decoder the user configured and check what it wrote. The contract: docs/wechat-image-decoder.md.
+"""Run the image decoder the user configured and check what it wrote.
 
-The reader knows nothing about how a file is protected: the decoder gets a source file and an output path, both in a
-temp folder of this run, and whatever it writes is untrusted until it passes the checks here.
+The readers know nothing about how a file is protected: the decoder gets copies in a temp folder of this run, and
+whatever it writes is untrusted until it passes the checks here. The contracts: docs/wechat-image-decoder.md (one
+source file, one output path) and docs/line-image-decoder.md (a source folder, an output folder, standard input).
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
+from typing import IO
 
 from readers.safe_copy import is_reparse_or_symlink
 from readers.wechat_store import TEMP_PREFIX, PlaintextCleanupError
@@ -128,19 +131,19 @@ def _entries(folder: str) -> Iterator[tuple[str, os.stat_result]]:
             yield from _entries(path)
 
 
-def _bytes_in(folder: str, source: str, source_size: int) -> int:
-    """Bytes the decoder has added to its directory: the source copy counts only for what it grew."""
+def _bytes_in(folder: str, copied: dict[str, int]) -> int:
+    """Bytes the decoder has added to its directory: a source copy (path: size) counts only for what it grew."""
     total = 0
     for path, st in _entries(folder):
         if stat.S_ISREG(st.st_mode):
-            total += max(0, st.st_size - source_size) if path == source else st.st_size
+            total += max(0, st.st_size - copied.get(path, 0))
     return total
 
 
 @contextlib.contextmanager
-def attempt_folder() -> Iterator[str]:
+def attempt_folder(prefix: str = f"{TEMP_PREFIX}decode-") -> Iterator[str]:
     """A temp folder for one decoder attempt, deleted in every case because it holds plaintext."""
-    folder = tempfile.mkdtemp(prefix=f"{TEMP_PREFIX}decode-")
+    folder = tempfile.mkdtemp(prefix=prefix)
     try:
         yield folder
     finally:
@@ -244,17 +247,26 @@ if sys.platform == "win32":
         _kernel32.CloseHandle(job)
 
 
+def _feed(pipe: IO[bytes], data: bytes) -> None:
+    """Write data to the decoder's standard input and close it; a decoder that does not take it all is not an error."""
+    with contextlib.suppress(OSError, ValueError):
+        pipe.write(data)
+    with contextlib.suppress(OSError, ValueError):
+        pipe.close()
+
+
 @contextlib.contextmanager
-def _process(args: list[str], cwd: str) -> Iterator[subprocess.Popen]:
+def _process(args: list[str], cwd: str, stdin_data: bytes | None) -> Iterator[subprocess.Popen]:
     """Start args without a shell and leave no process of it running on exit.
 
     On Windows the process starts suspended and joins a kill-on-close Job Object before it runs, so no child of it
-    can escape.
+    can escape. stdin_data is written from a thread, so a decoder that never reads it cannot block the run.
     """
-    process = job = None
+    process = job = feeder = None
     try:
         try:
-            options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+            options = {"stdin": subprocess.DEVNULL if stdin_data is None else subprocess.PIPE,
+                       "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                        "cwd": cwd, "shell": False}
             if sys.platform == "win32":
                 job = _create_job()
@@ -269,6 +281,9 @@ def _process(args: list[str], cwd: str) -> Iterator[subprocess.Popen]:
                 process = subprocess.Popen(args, **options)
         except (OSError, ValueError):
             raise DecodeFailure(REASON_NOT_STARTED) from None
+        if stdin_data is not None:
+            feeder = threading.Thread(target=_feed, args=(process.stdin, stdin_data), daemon=True)
+            feeder.start()
         yield process
     finally:
         if job is not None:
@@ -276,21 +291,26 @@ def _process(args: list[str], cwd: str) -> Iterator[subprocess.Popen]:
         if process is not None:
             process.kill()
             process.wait()
+            if feeder is not None:
+                feeder.join(CLEANUP_SECONDS)  # with the processes gone, a blocked write has failed
+            elif process.stdin is not None:
+                process.stdin.close()
 
 
-def _run(command: list[str], source: str, output: str, folder: str) -> None:
+def _run(
+    command: list[str], operands: list[str], folder: str, copied: dict[str, int], stdin_data: bytes | None = None
+) -> None:
     """Run the decoder under the time and size limits, which hold while it runs."""
     # Windows runs a batch file through cmd.exe, which would interpret the arguments (trailing dots and spaces are ignored)
     if command[0].rstrip(" .").lower().endswith((".bat", ".cmd")):
         raise DecodeFailure(REASON_NOT_STARTED)
-    source_size = os.path.getsize(source)
 
     def check_size() -> None:
-        if _bytes_in(folder, source, source_size) > DECODER_OUTPUT_LIMIT_BYTES:
+        if _bytes_in(folder, copied) > DECODER_OUTPUT_LIMIT_BYTES:
             raise DecodeFailure(REASON_OUTPUT_TOO_LARGE)
 
     deadline = time.monotonic() + DECODER_TIMEOUT_SECONDS
-    with _process([*command, source, output], folder) as process:
+    with _process([*command, *operands], folder, stdin_data) as process:
         while True:
             exit_code = process.poll()
             if time.monotonic() > deadline:
@@ -304,18 +324,13 @@ def _run(command: list[str], source: str, output: str, folder: str) -> None:
     check_size()  # again, now that nothing is writing any more
 
 
-def decode(command: list[str], source: str, folder: str, known_md5s: set[str]) -> tuple[str, str, str]:
-    """Let the decoder turn source (a copy inside folder) into an image, and check the result.
-
-    Returns (output path, image suffix, SHA-256 of the output); raises DecodeFailure.
-    """
-    output = os.path.join(folder, "decoded")
-    _run(command, source, output, folder)
+def _read_image(path: str) -> tuple[bytes, str]:
+    """The bytes and suffix of one complete image the decoder wrote; raises DecodeFailure for anything else."""
     try:
-        st = os.lstat(output)
+        st = os.lstat(path)
         if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
             raise DecodeFailure(REASON_NO_OUTPUT)
-        with open(output, "rb") as f:
+        with open(path, "rb") as f:
             data = f.read()
     except OSError:
         raise DecodeFailure(REASON_NO_OUTPUT) from None
@@ -326,6 +341,47 @@ def decode(command: list[str], source: str, folder: str, known_md5s: set[str]) -
         raise DecodeFailure(REASON_OUTPUT_NOT_IMAGE)
     if not _complete(data, ext):
         raise DecodeFailure(REASON_OUTPUT_TRUNCATED)
+    return data, ext
+
+
+def decode(command: list[str], source: str, folder: str, known_md5s: set[str]) -> tuple[str, str, str]:
+    """Let the decoder turn source (a copy inside folder) into an image, and check the result.
+
+    Returns (output path, image suffix, SHA-256 of the output); raises DecodeFailure.
+    """
+    output = os.path.join(folder, "decoded")
+    _run(command, [source, output], folder, {source: os.path.getsize(source)})
+    data, ext = _read_image(output)
     if known_md5s and hashlib.md5(data).hexdigest() not in known_md5s:
         raise DecodeFailure(REASON_MD5_MISMATCH)
     return output, ext, hashlib.sha256(data).hexdigest()
+
+
+def decode_folder(
+    command: list[str],
+    source_dir: str,
+    folder: str,
+    copied: dict[str, int],
+    stdin_data: bytes,
+    names: tuple[str, ...],
+) -> tuple[str, str, bytes, str]:
+    """Let the decoder pick an image out of source_dir (copies inside folder, path: size) and check what it wrote.
+
+    The output folder must end up with exactly one file, named as one of names. Returns (that name, output path, the
+    image, image suffix); raises DecodeFailure.
+    """
+    output = os.path.join(folder, "output")
+    os.mkdir(output)
+    _run(command, [source_dir, output], folder, copied, stdin_data)
+    try:
+        # A link in place of the folder would let a file from elsewhere pass as the output
+        if is_reparse_or_symlink(os.lstat(output)):
+            raise DecodeFailure(REASON_NO_OUTPUT)
+        written = os.listdir(output)
+    except OSError:
+        raise DecodeFailure(REASON_NO_OUTPUT) from None
+    if len(written) != 1 or written[0] not in names:
+        raise DecodeFailure(REASON_NO_OUTPUT)
+    path = os.path.join(output, written[0])
+    data, ext = _read_image(path)
+    return written[0], path, data, ext
