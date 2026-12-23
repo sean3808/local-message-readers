@@ -18,27 +18,27 @@ Conversations & threads: 1:1, groups, multi-person rooms, OpenChat rooms and Ope
 
 ## Quotes
 
-Quotes: a message that quotes another (`_messageRelationType` 3, LINE's reply; forwards are not quotes) carries `quoted: {author, time, text, is_self}`, and any other message `quoted: null`. A quoted image, sticker or file shows its placeholder in `text`. The original is looked up in the snapshot, then in the Archive; when neither has it, all four fields are `null`. `is_self` alone is `null` when the user's id in that conversation is unknown. A message's own `is_self` then keeps its archived value, or is `false` for a message not archived before. `search` attaches `hit_in_quote`, as Teams does.
+Quotes: a message that quotes another (`_messageRelationType` 3, LINE's reply; forwards are not quotes) carries `quoted: {author, time, text, is_self}`, and any other message `quoted: null`. A quoted image, sticker or file shows its placeholder in `text`. The original is looked up in the snapshot, then in the Archive; when neither has it, all four fields are `null`. `is_self` alone is `null` when the user's id in that conversation is unknown. A message's own `is_self` then keeps its archived value, or is `false` for a message not archived before. `search` attaches `hit_in_quote`, as Teams does (see `docs/teams-reader.md > Reading messages`).
 
 ## Mentions
 
 Mentions: every message has `mentions_me` (the user personally; in OpenChat, the community's own member id) and `mentions_all`, each `true` / `false` / `null`. `null` means unknown: the message mentions a person while the user's id is unknown, its mention data is malformed (also in `failures`), or it was archived before these fields existed and LINE no longer holds it.
 
-## Official accounts
+## Official accounts and folders
 
 Official accounts & folders: official accounts are detected from `_contact._userType` and archived normally, then excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` (`messages <official>` still reads them by name or id without the allow list).
 
-## Chat folders
+### Chat folders
 
 `conversations`, `search`, and `recent` accept `--folder <name>` to limit output to Conversations in that LINE Desktop custom chat folder (read from `_setting['#chat.folder']` on the same snapshot, overriding the official-account exclusion rule and emitting `"folder": {"name", "conversations", "in_archive"}`, where `conversations` counts the folder's members and `in_archive` counts those the Archive holds, before `line_exclude_conversations` and `--limit` are applied: LINE Desktop can list members it never synced locally, and those cannot be read; unknown folder names fail with the list of available user folders; `messages` is unchanged). LINE Desktop limits users to 10 custom chat folders and at most **100 chats per custom folder** (chats beyond 100 cannot be added to that folder in LINE Desktop and therefore will not appear in `--folder` output).
 
-## Excluding conversations
+### Excluding conversations
 
 `line_exclude_conversations` excludes chosen conversation ids from `recent` before `--limit` is applied (and can be combined with `--folder`), and `recent` always emits `excluded_messages`.
 
 ## Refresh
 
-Refresh: shares `readers/refresh.py` (`refresh_min_interval_seconds`, `--refresh`, `--no-refresh`, `refresh.status`, `refresh.reason`, `refresh.current_up_to`), keyed per `(channel, profile)`. As for Teams, `refresh.current_up_to` does not tell whether LINE Desktop had synced; see `skills/message-reader/SKILL.md` > "Is the channel behind?".
+Refresh: shares `readers/refresh.py` (`refresh_min_interval_seconds`, `--refresh`, `--no-refresh`, `refresh.status`, `refresh.reason`, `refresh.current_up_to`), keyed per `(channel, profile)`. As for Teams (see `docs/teams-reader.md > Data freshness`), `refresh.current_up_to` does not tell whether LINE Desktop had synced; see `skills/message-reader/SKILL.md` > "Is the channel behind?". For what these options and fields mean, see `docs/teams-reader.md > Refresh`.
 
 ## Incremental reads
 
@@ -50,7 +50,7 @@ File download (`download <message-id> --conversation <conversation> --to <dir>`)
 
 ### Safety of the copy
 
-`--to` must exist and be outside `%LOCALAPPDATA%\LINE\Data` and the folder of a database configured elsewhere; files inside those folders are not copied either. The source must be a stable regular file of the original's size (a copy of another size, or an unknown original size, is refused), and nothing is overwritten (` (1)` suffixes). As with WeChat, check-to-open races are not covered.
+`--to` must exist and be outside `%LOCALAPPDATA%\LINE\Data` and the folder of a database configured elsewhere; files inside those folders are not copied either. The source must be a stable regular file of the original's size (a copy of another size, or an unknown original size, is refused), and nothing is overwritten (` (1)` suffixes). As with WeChat (see `docs/wechat-reader.md > Safety of the copy`), check-to-open races are not covered.
 
 ## Download JSON contract
 

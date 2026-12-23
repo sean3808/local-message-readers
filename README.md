@@ -179,7 +179,7 @@ The skill in `skills/message-reader/` teaches an agent to query WeChat, Teams, a
 
 - **Other agents:** point the agent at `SKILL.md` in the printed folder, or paste it into the agent's instructions.
 
-From any folder, the agent runs the installed commands `wechat-reader ...`, `teams-reader ...`, and `line-reader ...`; it does not need to know where `<repo>` is. Query output is written to `%LOCALAPPDATA%\local-message-readers\query-output\`. Those files contain chat content; you may delete them at any time. `docs/wechat-reader.md`, `docs/teams-reader.md` and `docs/line-reader.md` describe every command and option in full.
+From any folder, the agent runs the installed commands `wechat-reader ...`, `teams-reader ...`, and `line-reader ...`; it does not need to know where `<repo>` is. Query output is written to `%LOCALAPPDATA%\local-message-readers\query-output\`. Those files contain chat content; you may delete them at any time. `docs/wechat-reader.md`, `docs/teams-reader.md` and `docs/line-reader.md` describe every command and option in full; what the readers share (settings file, partial refresh, leftover snapshots) is described in `AGENTS.md`.
 
 ## Privacy
 
