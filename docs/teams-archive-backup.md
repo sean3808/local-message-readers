@@ -137,6 +137,7 @@ The program's `7z t` verification uses the password it read from Credential Mana
 - **Staleness warnings depend on queries**: when the schedule fails, the result is in `backup-log.jsonl` and in the "Last Run Result" of Task Scheduler. In addition, every `teams-reader` query carries a `backup` object with the time of the last successful backup; when it is older than 8 days or there was never a success, `stale` is true and the agent reports it to the user. If Teams is not queried for several weeks, this warning is not seen.
 - **Old backups are not re-verified**: only the new backup goes through `7z t`; pruning deletes the oldest by the time in the file name. If the archive content itself is wrong (for example a large amount of history was deleted by mistake), 8 consecutive weeks of backups carry the wrong content, and the earliest good one is pruned.
 - **Leftover `.partial` files**: if the machine shuts down or logs off during encryption, the folder may keep `teams-archive-*.<random>.partial`. Such a file is not a backup and is not pruned; it can be deleted by hand.
+- **Leftover staging folders**: the unencrypted copies are staged in a `local-readers-backup-*` folder under the temp folder. A killed run leaves it behind; the next run removes it once it is over an hour old and lists it in `leftover_snapshots` of the report. A folder listed in `not_removed` still holds unencrypted data and can be deleted by hand.
 
 ---
 

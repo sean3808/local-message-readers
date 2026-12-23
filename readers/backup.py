@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ from typing import Any
 from readers.archive import get_default_archive_path
 from readers.settings import REPO_SETTINGS_WARNING_PREFIX, SETTINGS_HELP, active_settings_path, get_path_setting
 from readers.settings import configure as configure_settings
+from readers.snapshot_dir import sweep_leftovers
 from readers.wechat_wal import read_snapshot
 
 __all__ = [
@@ -36,6 +38,7 @@ __all__ = [
     "BackupConfig",
     "CREDENTIAL_TARGET",
     "DEFAULT_KEEP_COUNT",
+    "STAGING_PREFIX",
     "CredentialNotFoundError",
     "append_backup_log",
     "collect_wechat",
@@ -55,6 +58,8 @@ __all__ = [
 
 CREDENTIAL_TARGET = "local-message-readers/archive-backup"
 DEFAULT_KEEP_COUNT = 8
+# Name of the temp folder that stages the unencrypted copies. No reader's sweep prefix may match it, nor it theirs
+STAGING_PREFIX = "local-readers-backup-"
 REFRESH_TIMEOUT_SECONDS = 15 * 60
 # Backups run weekly plus one day of grace; beyond that they count as stale (#21)
 BACKUP_STALE_AFTER = timedelta(days=8)
@@ -518,6 +523,8 @@ def collect_wechat(root: Path, key: Path, destination: Path) -> tuple[int, list[
             target = destination / (Path("all_keys.json") if source == key else Path(account.name) / source.relative_to(account))
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+            # copy2 keeps the read-only attribute, which would stop the leftover sweep (and the rmtree above) from deleting it
+            os.chmod(target, stat.S_IMODE(target.stat().st_mode) | stat.S_IWRITE)
         if (before, db_files, folders) == inventory():
             break
     else:
@@ -617,6 +624,8 @@ def _stage_backup_sources(
 def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict[str, Any], int]:
     """Run refresh, stage sources, encrypt, verify, and prune without CLI stdout/stderr side effects."""
     started_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+    # A killed run leaves its unencrypted staging folder behind; every run removes such leftovers, even one that then fails
+    leftovers = sweep_leftovers(STAGING_PREFIX).as_json()
     refresh_ok = False
     refresh_detail = ""
     backup_ok = False
@@ -650,7 +659,7 @@ def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict
 
         # Step 3: Consistent copy into fresh temp dir
         # A temp folder that cannot be cleaned up (antivirus or index lock) must not invalidate a verified backup
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir_str:
+        with tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, ignore_cleanup_errors=True) as temp_dir_str:
             temp_dir = Path(temp_dir_str)
             sources, wechat = _stage_backup_sources(
                 temp_dir,
@@ -703,6 +712,8 @@ def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict
         "started": started_iso,
         "finished": finished_iso,
     }
+    if leftovers:
+        report["leftover_snapshots"] = leftovers
 
     if backup_ok and refresh_ok and wechat["ok"]:
         exit_code = 0

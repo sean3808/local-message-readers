@@ -4,6 +4,8 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Breaking changes
 
 - **Query output moved.** The skill now writes to `%LOCALAPPDATA%\local-message-readers\query-output\` instead of `<repo>/fixtures/local/`. It holds chat content that you may delete at any time. Update permission rules or scripts that expect the old folder. The skill no longer needs to know where the clone is, and no longer runs the readers from it when they are not installed (#78).
@@ -16,6 +18,7 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ### Fixes
 
+- **A killed `wechat-reader` or backup run no longer leaves chat data in the temp folder for good.** `wechat-reader` commands and the backup now delete their own leftover temp folders that are over an hour old and not in use, and report them in a top-level `leftover_snapshots`. The backup's temp folder is now named `local-readers-backup-*`; folders that earlier versions left under a generic name are not removed (#88).
 - **A Teams refresh is faster.** It opened its copy of the Teams cache twice, once for conversations and once for messages, and each open read the whole database. It now opens the copy once for both (#11).
 - **The `message-reader` skill's description is valid YAML and says when to use the skill.** It contained an unquoted colon, so an agent with a strict loader could miss the description and never choose the skill (#82).
 - **The `message-reader` skill allows 10 minutes for a Teams or LINE refresh.** It said at least 5, and the slowest measured refresh took about that long, so an agent could cut it off (#82).

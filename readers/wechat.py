@@ -27,10 +27,11 @@ from wechat_cli.core.messages import (
 
 from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
+from readers.snapshot_dir import sweep_leftovers
 from readers.timeparse import FORMATS_HELP, parse_time_bound, parse_time_range
 from readers.wechat_media import resolve_and_download_media, validate_dest_dir
 from readers.wechat_relations import QUOTE_LOCAL_TYPE, parse_mentions, parse_quote
-from readers.wechat_store import PlaintextCleanupError, WeChatCliStore, WeChatStore
+from readers.wechat_store import TEMP_PREFIX, PlaintextCleanupError, WeChatCliStore, WeChatStore
 
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _LOOKUP_BATCH = 500
@@ -563,9 +564,12 @@ def main(argv=None, *, store_factory=None):
     if store_factory is None:
         store_factory = WeChatCliStore.open
 
+    leftovers = None
     try:
         configure_settings(args.settings)
         _validate_args(args)
+        # A killed run deletes nothing; its decrypted files are removed by a later run
+        leftovers = sweep_leftovers(TEMP_PREFIX).as_json()
         with store_factory() as store:
             result = _run(args, store=store)
         if "error" in result:
@@ -578,6 +582,8 @@ def main(argv=None, *, store_factory=None):
         result, code = {"error": str(e)}, 3
     except Exception as e:  # noqa: BLE001 — any failure is reported to the Local Agent as JSON
         result, code = {"error": str(e)}, 1
+    if leftovers:
+        result["leftover_snapshots"] = leftovers
     print(json.dumps(result, ensure_ascii=False, indent=None if code else 2))
     return code
 
