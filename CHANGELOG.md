@@ -11,6 +11,7 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### Fixes
 
 - **A temp folder with a read-only file is now deleted.** Before, a snapshot, decrypted-data or decoder folder that held one stayed in the temp folder for good: the run reported it, and no later sweep could remove it. The attribute is cleared only inside the folder being deleted, and never on the target of a junction or symbolic link. A read-only file that is also hard-linked from outside the folder stays, and its folder is reported (#99).
+- **`wechat-reader download` no longer rejects an image your decoder had to convert.** The known MD5 is that of the image before the conversion, so a decoder that converts can now also write that image to `<output path>.original`, and the reader accepts the output when that file has the MD5. A decoder written for the earlier contract works unchanged; the contract is in `docs/wechat-image-decoder.md` (#103).
 
 ### Internal
 
