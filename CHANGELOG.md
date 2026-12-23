@@ -7,6 +7,7 @@ Each release's notes on GitHub are this file's section for that version. `script
 ### Internal
 
 - **Smoke test failures protect private content.** LINE, Teams, and WeChat share checks that report safe failure details without printing reader output (#85).
+- **Each reader has its own document.** The detailed descriptions moved from `AGENTS.md` to `docs/wechat-reader.md`, `docs/teams-reader.md` and `docs/line-reader.md` (#90).
 
 ## [0.6.0] - 2026-12-23
 

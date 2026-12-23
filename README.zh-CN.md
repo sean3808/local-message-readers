@@ -179,7 +179,7 @@ Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会�
 
 - **其他 agent：** 让 agent 读取输出的文件夹里的 `SKILL.md`，或把内容粘贴进 agent 的指令里。
 
-在任何文件夹里，agent 都用已安装的命令 `wechat-reader ...`、`teams-reader ...` 和 `line-reader ...` 运行 reader，不需要知道 `<repo>` 在哪里。查询输出会写进 `%LOCALAPPDATA%\local-message-readers\query-output\`。这些文件含有聊天内容，你可以随时删除。每个命令和参数的完整说明在 `AGENTS.md`。
+在任何文件夹里，agent 都用已安装的命令 `wechat-reader ...`、`teams-reader ...` 和 `line-reader ...` 运行 reader，不需要知道 `<repo>` 在哪里。查询输出会写进 `%LOCALAPPDATA%\local-message-readers\query-output\`。这些文件含有聊天内容，你可以随时删除。每个命令和参数的完整说明在 `docs/wechat-reader.md`、`docs/teams-reader.md` 和 `docs/line-reader.md`；各 reader 共用的部分（设置文件、部分更新、残留快照）在 `AGENTS.md`。
 
 ## 隐私
 
