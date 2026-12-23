@@ -31,12 +31,14 @@ def test_skill_frontmatter_values_need_no_yaml_quoting() -> None:
 
 
 FULL_LINK = re.compile(r"""https://[^\s<>()\[\]`"']+""")
+# a Markdown link to a full URL may show the document's path, name or ADR number as its text
+NAMED_FULL_LINK = re.compile(r"\[`?(?:[\w./\\-]+(?:\.md|/)|ADR-\d+)`?\]\(https://[^\s()]+\)")
 ROOT_DOCS = "|".join(re.escape(doc.name) for doc in ROOT.glob("*.md"))
 NEEDS_A_CLONE = re.compile(
     r"<repo>"
     r"|\bADR-\d+"
-    r"|(?<![\w-])docs/"
-    rf"|(?<![\w./-])(?:\.{{0,2}}/)*(?:{ROOT_DOCS})(?![\w-])"
+    r"|(?<![\w-])docs[/\\]"
+    rf"|(?<![\w./\\-])(?:\.{{0,2}}[/\\])*(?:{ROOT_DOCS})(?![\w-])"
 )
 
 
@@ -45,7 +47,7 @@ def lines_needing_a_clone(skill_text: str) -> list[str]:
     return [
         f"line {number}: {line}"
         for number, line in enumerate(skill_text.splitlines(), 1)
-        if NEEDS_A_CLONE.search(FULL_LINK.sub("", line))
+        if NEEDS_A_CLONE.search(FULL_LINK.sub("", NAMED_FULL_LINK.sub("", line)))
     ]
 
 
@@ -67,6 +69,10 @@ def lines_needing_a_clone(skill_text: str) -> list[str]:
         "See [the vocabulary](/GLOSSARY.md).",
         "See <https://example.com/guide> and docs/line-reader.md.",
         "[online](https://example.com/docs/a.md), local: <repo>",
+        r"Read docs\line-reader.md first.",
+        r"Read ..\..\docs\line-reader.md first.",
+        r"Installation is in ..\..\README.md.",
+        "[run <repo> docs/a.md](https://example.com/docs/a.md)",
     ],
 )
 def test_a_line_that_needs_a_clone_is_named(line: str) -> None:
@@ -82,6 +88,10 @@ def test_a_line_that_needs_a_clone_is_named(line: str) -> None:
         "See [the decision](https://github.com/invented/project/blob/main/docs/adr/0042-invented.md#why).",
         "Install as in <https://github.com/invented/project/blob/main/README.md>.",
         "Maintenance: read `references/maintenance.md`.",
+        "See [docs/line-reader.md](https://github.com/invented/project/blob/main/docs/line-reader.md).",
+        "See [`README.md`](https://github.com/invented/project/blob/main/README.md).",
+        "See [docs/adr/](https://github.com/invented/project/tree/main/docs/adr).",
+        "See [ADR-0042](https://github.com/invented/project/blob/main/docs/adr/0042-invented.md).",
     ],
 )
 def test_a_line_that_works_without_a_clone_is_accepted(line: str) -> None:
