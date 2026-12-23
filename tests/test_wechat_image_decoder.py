@@ -191,7 +191,7 @@ def test_without_a_decoder_a_smaller_plain_file_is_used_and_labelled(env: Env) -
 # A decoder written for these tests. The first line of the source file, "SEALED <mode>", tells it what to do.
 # Called as: fake_decoder.py <record folder> <source> <output>
 FAKE_DECODER = """
-import json, os, subprocess, sys, time
+import hashlib, json, os, subprocess, sys, time
 
 record, source, output = sys.argv[1:4]
 with open(source, "rb") as f:
