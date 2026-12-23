@@ -1,7 +1,8 @@
 """LINE reader smoke: runs against the real local LINE Desktop database and running process.
 
 Asserts structure only, never private content (issue #34).
-Skipped unless `[smoke] line = true` is set in %LOCALAPPDATA%\\local-message-readers\\settings.toml.
+Skipped unless `[smoke]` in %LOCALAPPDATA%\\local-message-readers\\settings.toml sets `line = true` and
+`line_conversation_id`.
 """
 
 from __future__ import annotations
@@ -16,14 +17,16 @@ from typing import Any
 
 import pytest
 from conftest import real_smoke_settings, settings_args
-from smoke_checks import check, counts_only, parse_output
+from line_smoke_download import private_folder, saved_candidates, verify_downloads
+from smoke_checks import check, counts_only, parse_output, silence_private_output
 
-from readers.line.db import TEMP_PREFIX
+from readers.line.db import TEMP_PREFIX, open_line_snapshot, resolve_line_db_path
+from readers.line.keycache import get_line_key_cache_path
 
 SMOKE_SETTINGS = real_smoke_settings()
 pytestmark = pytest.mark.skipif(
-    SMOKE_SETTINGS.get("line") is not True,
-    reason="Set line = true under [smoke] in settings.toml and ensure LINE Desktop is logged in",
+    SMOKE_SETTINGS.get("line") is not True or not SMOKE_SETTINGS.get("line_conversation_id"),
+    reason="Set line = true and line_conversation_id under [smoke] in settings.toml and ensure LINE Desktop is logged in",
 )
 
 REQUIRED_CONVERSATION_KEYS = {"id", "name", "is_group", "unread", "last_time", "last_timestamp"}
@@ -94,8 +97,7 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
         check(REQUIRED_CONVERSATION_KEYS <= conv.keys(), 'REQUIRED_CONVERSATION_KEYS <= conv.keys()')
         check(conv["id"], "conv['id']")
 
-    reference = SMOKE_SETTINGS.get("line_conversation_id")
-    check(reference, 'reference')
+    reference = SMOKE_SETTINGS["line_conversation_id"]
     code, out = _run_cli(archive_path, "messages", reference, "--limit", "20")
     check(code == 0, f"exit {code}")
     check(out["conversation"]["id"] == reference, "out['conversation']['id'] == reference")
@@ -126,3 +128,33 @@ def test_unknown_conversation_is_an_error(tmp_path: Path) -> None:
 
     code, out = _run_cli(archive_path, "messages", "nonexistent-conversation-zzz")
     check(code == 1 and "error" in out, f"exit {code}, error reported {'error' in out}")
+
+
+@counts_only
+def test_download_copies_saved_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    with private_folder() as temp:
+        # The archive, the key cache and every LINE snapshot, here and in the commands, stay in this folder
+        monkeypatch.setattr(tempfile, "tempdir", str(temp))
+        for name in ("TEMP", "TMP", "TMPDIR"):
+            monkeypatch.setenv(name, str(temp))
+        archive_path = temp / "line-smoke-archive.db"
+
+        # `recent` pages from the oldest message, so the limit takes in everything
+        code, out = _run_cli(archive_path, "recent", "--since", "2000-01-01", "--limit", str(10**9))
+        check(code == 0, f"recent: exit {code}")
+        check(out["refresh"]["status"] in {"ok", "skipped"}, "out['refresh']['status'] in {'ok', 'skipped'}")
+
+        # The output holds no paths, so which messages have a saved file is read from a snapshot
+        failures: list[str] = []
+        with silence_private_output():
+            cache_path = get_line_key_cache_path(archive_path)
+            with open_line_snapshot(resolve_line_db_path(), cache_path=cache_path, failures=failures) as conn:
+                candidates = saved_candidates(conn, out["messages"])
+        check(not failures, f"the snapshot was not cleaned up: {len(failures)} failures")
+
+        # The settings file of these commands names no line_image_decoder
+        def download(message: dict[str, Any], dest: Path) -> tuple[int, dict[str, Any]]:
+            return _run_cli(archive_path, "download", message["id"],
+                            "--conversation", message["conversation_id"], "--to", str(dest), "--no-refresh")
+
+        verify_downloads(temp, candidates, download)
