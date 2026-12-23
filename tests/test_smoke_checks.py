@@ -17,6 +17,7 @@ HELPERS = Path(__file__).parent
     [
         ("check(False, 'identified check')", "identified check"),
         ("raise ValueError(secret)", "unexpected ValueError at line"),
+        ("raise SystemExit(secret)", "unexpected SystemExit at line"),
         ("parse_output('messages', 7, secret)", "messages: exit 7"),
     ],
 )
@@ -65,6 +66,49 @@ def test_example(shared_value):
     result = run_generated(tmp_path, source)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+def test_check_lines_distinguish_shared_helper_callers(tmp_path):
+    source = '''from smoke_checks import check, counts_only
+def shared():
+    check(False, "same check")
+@counts_only
+def test_first():
+    shared()
+@counts_only
+def test_second():
+    shared()
+'''
+    result = run_generated(tmp_path, source)
+    assert result.returncode != 0
+    assert "same check (lines 6, 3)" in result.stdout
+    assert "same check (lines 9, 3)" in result.stdout
+
+
+def test_check_lines_distinguish_direct_checks(tmp_path):
+    source = '''from smoke_checks import check, counts_only
+@counts_only
+def test_first():
+    check(False, "same check")
+@counts_only
+def test_second():
+    check(False, "same check")
+'''
+    result = run_generated(tmp_path, source)
+    assert result.returncode != 0
+    assert "same check (lines 4)" in result.stdout
+    assert "same check (lines 7)" in result.stdout
+
+
+def test_wrapped_test_print_is_visible_with_capture_disabled(tmp_path):
+    source = '''from smoke_checks import counts_only
+@counts_only
+def test_example():
+    print("safe summary: 3 databases")
+'''
+    result = run_generated(tmp_path, source, "-s")
+    assert result.returncode == 0
+    assert "safe summary: 3 databases" in result.stdout
 
 
 def test_in_process_output_is_discarded(tmp_path):
@@ -131,10 +175,10 @@ def test_guard_rejects_regressions():
     assert any("missing wrapper" in e for e in guard_errors(source.replace("@counts_only\n", "", 1), "test_line_smoke.py"))
 
 
-def run_generated(tmp_path, source):
+def run_generated(tmp_path, source, *options):
     (tmp_path / "test_generated.py").write_text(source, encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": str(HELPERS), "PYTHONIOENCODING": "utf-8"}
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rA", "--showlocals", str(tmp_path / "test_generated.py")],
+        [sys.executable, "-m", "pytest", "-q", "-rA", "--showlocals", *options, str(tmp_path / "test_generated.py")],
         capture_output=True, encoding="utf-8", errors="replace", env=env, check=False,
     )

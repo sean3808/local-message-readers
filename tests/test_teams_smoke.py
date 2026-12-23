@@ -123,7 +123,7 @@ def shared_teams_archive(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path
     shared_dir = tmp_path_factory.mktemp("teams_smoke_shared")
     db_path = shared_dir / "teams_shared.db"
     code, out = run_cli("messages", SAMPLE_CONV_ID, "--limit", "1", archive_path=db_path)
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     return db_path, out
 
 
@@ -139,7 +139,7 @@ def test_conversations_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) 
 
     code, out = run_cli("conversations", "--limit", "100000", "--no-refresh", archive_path=arc_path)
 
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check("conversations" in out, "'conversations' in out")
 
     convs = out["conversations"]
@@ -174,7 +174,7 @@ def test_conversations_limit_option(shared_teams_archive: tuple[Path, dict[str, 
     limit = 5
     code, out = run_cli("conversations", "--limit", str(limit), "--no-refresh", archive_path=arc_path)
 
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check(len(out["conversations"]) == limit, "len(out['conversations']) == limit")
 
 
@@ -188,7 +188,7 @@ def test_seam_a_read_state_preserved(tmp_path: Path) -> None:
 
     arc_path = tmp_path / "read_state_archive.db"
     code, out = run_cli("conversations", archive_path=arc_path)
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
 
     bookmark_after = _get_bookmark_for_id(PROFILE_DIR, conv_id)
     check(bookmark_after == bookmark_before, 'bookmark_after == bookmark_before')
@@ -327,7 +327,7 @@ def test_messages_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> No
     arc_path, _ = shared_teams_archive
     code, out = run_cli("messages", SAMPLE_CONV_ID, "--limit", "5", "--no-refresh", archive_path=arc_path)
 
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check("conversation" in out, "'conversation' in out")
     check("messages" in out, "'messages' in out")
     check("failures" in out, "'failures' in out")
@@ -369,7 +369,7 @@ def test_messages_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> No
 
     # Seam A: messages <id> --limit 5 returns the latest messages (the last message time matches the conversations last_time within the same second)
     code_c, out_c = run_cli("conversations", "--limit", "100000", "--no-refresh", archive_path=arc_path)
-    check(code_c == 0, 'code_c == 0')
+    check(code_c == 0, f"exit {code_c}")
     sample_c = next(c for c in out_c["conversations"] if c["id"] == SAMPLE_CONV_ID)
     check(msgs[-1]["time"] == sample_c["last_time"], "msgs[-1]['time'] == sample_c['last_time']")
 
@@ -384,11 +384,11 @@ def test_messages_paging_no_overlap(shared_teams_archive: tuple[Path, dict[str, 
     """Verify pagination limit and offset are correct, with no duplicate ids across pages."""
     arc_path, _ = shared_teams_archive
     code1, out1 = run_cli("messages", SAMPLE_CONV_ID, "--limit", "5", "--offset", "0", "--no-refresh", archive_path=arc_path)
-    check(code1 == 0, 'code1 == 0')
+    check(code1 == 0, f"exit {code1}")
     page1_ids = [m["id"] for m in out1["messages"]]
 
     code2, out2 = run_cli("messages", SAMPLE_CONV_ID, "--limit", "5", "--offset", "5", "--no-refresh", archive_path=arc_path)
-    check(code2 == 0, 'code2 == 0')
+    check(code2 == 0, f"exit {code2}")
     page2_ids = [m["id"] for m in out2["messages"]]
 
     check(len(page1_ids) == 5, 'len(page1_ids) == 5')
@@ -405,12 +405,12 @@ def test_conversation_name_resolution(shared_teams_archive: tuple[Path, dict[str
 
     # 1. Unique display name (group)
     code_exact, out_exact = run_cli("messages", SMOKE["teams_group_name"], "--limit", "1", "--no-refresh", archive_path=arc_path)
-    check(code_exact == 0, 'code_exact == 0')
+    check(code_exact == 0, f"exit {code_exact}")
     check(out_exact["conversation"]["id"] == SAMPLE_CONV_ID, "out_exact['conversation']['id'] == SAMPLE_CONV_ID")
 
     # 2. Two 1:1 conversations sharing a display name: resolves to the newest and lists the other in alternatives (#2)
     code_ambig, out_ambig = run_cli("messages", SMOKE["teams_ambiguous_name"], "--limit", "1", "--no-refresh", archive_path=arc_path)
-    check(code_ambig == 0, 'code_ambig == 0')
+    check(code_ambig == 0, f"exit {code_ambig}")
     expected_ids = {SMOKE["teams_ambiguous_id_1"], SMOKE["teams_ambiguous_id_2"]}
     check(out_ambig["conversation"]["id"] in expected_ids, "out_ambig['conversation']['id'] in expected_ids")
     alt_ids = {a["id"] for a in out_ambig.get("alternatives", [])}
@@ -418,7 +418,7 @@ def test_conversation_name_resolution(shared_teams_archive: tuple[Path, dict[str
 
     # 3. Unknown name
     code_unknown, out_unknown = run_cli("messages", "NoSuchConversation_XYZ", "--limit", "1", "--no-refresh", archive_path=arc_path)
-    check(code_unknown != 0, 'code_unknown != 0')
+    check(code_unknown != 0, f"exit {code_unknown}")
     check("error" in out_unknown, "'error' in out_unknown")
     check("Conversation not found" in out_unknown["error"], "'Conversation not found' in out_unknown['error']")
 
@@ -431,7 +431,7 @@ def test_spot_check_image_and_quote_attribution(shared_teams_archive: tuple[Path
 
     # Group
     code, out = run_cli("messages", SAMPLE_CONV_ID, "--limit", "100", "--no-refresh", archive_path=arc_path)
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     msgs = out["messages"]
 
     # Check 1: mixed image and text messages (containing [image] and having text)
@@ -442,7 +442,7 @@ def test_spot_check_image_and_quote_attribution(shared_teams_archive: tuple[Path
 
     # The second 1:1 conversation
     code_second, out_second = run_cli("messages", SECOND_CONV_ID, "--limit", "100", "--no-refresh", archive_path=arc_path)
-    check(code_second == 0, 'code_second == 0')
+    check(code_second == 0, f"exit {code_second}")
     second_msgs = out_second["messages"]
 
     # Check 2: quote or forward attribution
@@ -463,7 +463,7 @@ def test_messages_cli_time_filtering_error_handling(shared_teams_archive: tuple[
 
     # 1. Invalid time format
     code_inv, out_inv = run_cli("messages", SAMPLE_CONV_ID, "--start", "invalid-date", "--no-refresh", archive_path=arc_path)
-    check(code_inv != 0, 'code_inv != 0')
+    check(code_inv != 0, f"exit {code_inv}")
     check("error" in out_inv, "'error' in out_inv")
     check("Invalid time format" in out_inv["error"], "'Invalid time format' in out_inv['error']")
 
@@ -471,7 +471,7 @@ def test_messages_cli_time_filtering_error_handling(shared_teams_archive: tuple[
     code_range, out_range = run_cli(
         "messages", SAMPLE_CONV_ID, "--start", "2026-12-01", "--end", "2026-01-01", "--no-refresh", archive_path=arc_path
     )
-    check(code_range != 0, 'code_range != 0')
+    check(code_range != 0, f"exit {code_range}")
     check("error" in out_range, "'error' in out_range")
     check("start must not be later than end" in out_range["error"], "'start must not be later than end' in out_range['error']")
 
@@ -499,7 +499,7 @@ def test_search_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> None
     # Search a common string
     code, out = run_cli("search", "http", "--limit", "5", "--no-refresh", archive_path=arc_path)
 
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check("keyword" in out and out["keyword"] == "http", "'keyword' in out and out['keyword'] == 'http'")
     check("messages" in out, "'messages' in out")
     check("refresh" in out, "'refresh' in out")
@@ -526,7 +526,7 @@ def test_search_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> None
     code_c, out_c = run_cli(
         "search", "http", "--conversation", SAMPLE_CONV_ID, "--limit", "5", "--no-refresh", archive_path=arc_path
     )
-    check(code_c == 0, 'code_c == 0')
+    check(code_c == 0, f"exit {code_c}")
     for m in out_c["messages"]:
         check(m["conversation_id"] == SAMPLE_CONV_ID, "m['conversation_id'] == SAMPLE_CONV_ID")
 
@@ -540,7 +540,7 @@ def test_recent_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> None
     since_str = "2026-01-01"
     code, out = run_cli("recent", "--since", since_str, "--limit", "5", "--no-refresh", archive_path=arc_path)
 
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check("since" in out and out["since"] == since_str, "'since' in out and out['since'] == since_str")
     check("truncated" in out, "'truncated' in out")
     check(isinstance(out["truncated"], bool), "isinstance(out['truncated'], bool)")

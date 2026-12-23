@@ -86,7 +86,7 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
     archive_path = tmp_path / "line-smoke-archive.db"
 
     code, out = _run_cli(archive_path, "conversations", "--limit", "10")
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check(out["refresh"]["status"] in {"ok", "skipped"}, "out['refresh']['status'] in {'ok', 'skipped'}")
     convs = out["conversations"]
     check(convs, 'convs')
@@ -97,7 +97,7 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
     reference = SMOKE_SETTINGS.get("line_conversation_id")
     check(reference, 'reference')
     code, out = _run_cli(archive_path, "messages", reference, "--limit", "20")
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check(out["conversation"]["id"] == reference, "out['conversation']['id'] == reference")
     check(out["refresh"]["status"] in {"ok", "skipped"}, "out['refresh']['status'] in {'ok', 'skipped'}")
     check(out["messages"], "out['messages']")
@@ -105,13 +105,13 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
 
     # U+7684, a very common Chinese character, so a search over real data is likely to hit
     code, out = _run_cli(archive_path, "search", "\u7684", "--limit", "5")
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check(out["refresh"]["status"] in {"ok", "skipped"}, "out['refresh']['status'] in {'ok', 'skipped'}")
     _assert_messages(out["messages"])
     check(all(isinstance(msg["hit_in_quote"], bool) for msg in out["messages"]), "all((isinstance(msg['hit_in_quote'], bool) for msg in out['messages']))")
 
     code, out = _run_cli(archive_path, "recent", "--since", "2000-01-01", "--limit", "5")
-    check(code == 0, 'code == 0')
+    check(code == 0, f"exit {code}")
     check("excluded_messages" in out, "'excluded_messages' in out")
     check(out["refresh"]["status"] in {"ok", "skipped"}, "out['refresh']['status'] in {'ok', 'skipped'}")
     _assert_messages(out["messages"])
@@ -125,4 +125,4 @@ def test_unknown_conversation_is_an_error(tmp_path: Path) -> None:
     archive_path = tmp_path / "line-smoke-archive.db"
 
     code, out = _run_cli(archive_path, "messages", "nonexistent-conversation-zzz")
-    check(code == 1 and "error" in out, "code == 1 and 'error' in out")
+    check(code == 1 and "error" in out, f"exit {code}, error reported {'error' in out}")

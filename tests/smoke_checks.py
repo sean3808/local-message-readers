@@ -28,7 +28,17 @@ def silence_private_output():
 def check(ok, what):
     """Fail with a description containing no private data."""
     if not ok:
-        pytest.fail(what, pytrace=False)
+        frame = sys._getframe(1)
+        while frame and frame.f_code.co_filename == __file__:
+            frame = frame.f_back
+        filename = frame.f_code.co_filename if frame else None
+        lines = []
+        while frame:
+            if frame.f_code.co_filename == filename:
+                lines.append(frame.f_lineno)
+            frame = frame.f_back
+        locations = ", ".join(str(line) for line in reversed(lines))
+        pytest.fail(f"{what} (lines {locations})", pytrace=False)
 
 
 def counts_only(function):
@@ -36,9 +46,8 @@ def counts_only(function):
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
         try:
-            with silence_private_output():
-                return function(*args, **kwargs)
-        except Exception as exc:  # noqa: BLE001
+            return function(*args, **kwargs)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
             tb = exc.__traceback__
             line = function.__code__.co_firstlineno
             while tb is not None:

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 from conftest import real_smoke_settings, settings_args
-from smoke_checks import check, counts_only, parse_output
+from smoke_checks import check, counts_only, parse_output, silence_private_output
 from wechat_cli.core.config import load_config
 from wechat_cli.core.crypto import PAGE_SZ, decrypt_page, decrypt_wal, full_decrypt
 from wechat_cli.core.key_utils import get_key_info, strip_key_metadata
@@ -178,13 +178,14 @@ def _compare_database(db, key, folder):
     unreadable = None
     for _ in range(SNAPSHOT_ATTEMPTS):
         try:
-            before = _source_digest(db)
-            try:
-                verdict = "identical" if _snapshot_matches_upstream(db, key, folder) else "different"
-            except Exception as e:  # noqa: BLE001
-                verdict = type(e).__name__
-            if _source_digest(db) == before:
-                return verdict
+            with silence_private_output():
+                before = _source_digest(db)
+                try:
+                    verdict = "identical" if _snapshot_matches_upstream(db, key, folder) else "different"
+                except Exception as e:  # noqa: BLE001
+                    verdict = type(e).__name__
+                if _source_digest(db) == before:
+                    return verdict
             unreadable = None
         except OSError as e:  # may be being replaced right now: retry, and report it if it lasts
             unreadable = type(e).__name__
@@ -195,9 +196,10 @@ def _compare_database(db, key, folder):
 @counts_only
 def test_backup_snapshot_matches_upstream_decryption():
     started = time.monotonic()
-    db_dir = Path(load_config()["db_dir"])
-    with open(KEYS, encoding="utf-8") as f:
-        keys = strip_key_metadata(json.load(f))
+    with silence_private_output():
+        db_dir = Path(load_config()["db_dir"])
+        with open(KEYS, encoding="utf-8") as f:
+            keys = strip_key_metadata(json.load(f))
     databases = sorted(db_dir.rglob("*.db"))
     verdicts = Counter()
     with private_folder() as folder:
