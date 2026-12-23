@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import settings_args
+from wechat_fakes import FakeWeChatStore
 
 from readers import wechat
 from readers.archive import Archive
@@ -262,22 +263,15 @@ def test_reader_command_sweeps_its_own_prefix(tmp_path, module, prefix):
     assert recent.exists()
 
 
-class _EmptyStore:
+def _empty_store(folder: Path) -> FakeWeChatStore:
     """A store with no conversations; enough for `wechat-reader conversations`."""
-
-    def __init__(self, folder: Path) -> None:
-        self._session_db = folder / "session.db"
-        with closing(sqlite3.connect(self._session_db)) as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS SessionTable (username TEXT, unread_count INTEGER, summary TEXT,"
-                " last_timestamp INTEGER, last_msg_type INTEGER, last_msg_sender TEXT)"
-            )
-
-    def session_db_path(self) -> str:
-        return str(self._session_db)
-
-    def contact_names(self) -> dict[str, str]:
-        return {}
+    session_db = folder / "session.db"
+    with closing(sqlite3.connect(session_db)) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS SessionTable (username TEXT, unread_count INTEGER, summary TEXT,"
+            " last_timestamp INTEGER, last_msg_type INTEGER, last_msg_sender TEXT)"
+        )
+    return FakeWeChatStore(db_dir=folder, names={}, contexts=[], session_db=session_db)
 
 
 def _wechat(capsys, store_factory, *argv) -> tuple[int, dict]:
@@ -303,12 +297,12 @@ def test_wechat_command_removes_the_folder_of_a_killed_run(tmp_path, capsys):
     assert (left / "message_0.db").exists() and left.name.startswith(WECHAT_PREFIX)
 
     os.utime(left, (0, 0))
-    code, out = _wechat(capsys, lambda: nullcontext(_EmptyStore(tmp_path)))
+    code, out = _wechat(capsys, _empty_store(tmp_path).factory)
     assert code == 0 and out["conversations"] == []
     assert out["leftover_snapshots"] == {"removed": 1, "not_removed": []}
     assert not left.exists()
 
-    _, again = _wechat(capsys, lambda: nullcontext(_EmptyStore(tmp_path)))
+    _, again = _wechat(capsys, _empty_store(tmp_path).factory)
     assert "leftover_snapshots" not in again
 
 
@@ -327,7 +321,7 @@ def test_wechat_sweep_covers_decoder_folders_and_leaves_the_rest_whole(tmp_path,
     os.utime(target, (0, 0))
 
     with open(in_use / "leveldb" / "000001.ldb", encoding="utf-8"):
-        code, out = _wechat(capsys, lambda: nullcontext(_EmptyStore(tmp_path)))
+        code, out = _wechat(capsys, _empty_store(tmp_path).factory)
 
     assert code == 0
     assert out["leftover_snapshots"] == {"removed": 1, "not_removed": [str(in_use)]}
