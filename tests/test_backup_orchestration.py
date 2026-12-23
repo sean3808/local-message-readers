@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
+import tempfile
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from readers import backup
+from readers import backup, wechat_store
+from readers.line import db as line_db
+from readers.teams import snapshot as teams_snapshot
 
 
 def _create_archive(path: Path) -> Path:
@@ -112,3 +119,111 @@ def test_execute_backup_in_process_success_and_partial_exit_codes(
     assert report_partial["backup"]["ok"] is True
     assert report_partial["wechat"]["ok"] is False
     assert "wechat locked" in report_partial["wechat"]["error"]
+
+
+def _old_folder(name: str) -> Path:
+    path = Path(tempfile.gettempdir()) / name
+    path.mkdir()
+    (path / "archive.db").write_bytes(b"fictional")
+    os.utime(path, (0, 0))
+    return path
+
+
+def _backup_inputs(tmp_path: Path) -> tuple[backup.BackupConfig, backup.BackupAdapters]:
+    dest_dir = tmp_path / "backups"
+    dest_dir.mkdir(exist_ok=True)
+    config = backup.BackupConfig(
+        archive_path=_create_archive(tmp_path / "archive.db"),
+        dest_dir=dest_dir,
+        wechat_root=tmp_path / "wx",
+        wechat_key=tmp_path / "keys.json",
+    )
+    adapters = backup.BackupAdapters(
+        refresh=lambda _arc: (True, "ok"),
+        read_password=lambda: "StrongPass123!",
+        find_7z=lambda: Path("7z.exe"),
+        collect_wechat=lambda _root, _key, _dst: (0, []),
+    )
+    return config, adapters
+
+
+@pytest.fixture
+def fake_7z(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _step(*, seven_zip, args, password, step_name, cwd=None):
+        if step_name == "encryption":
+            Path(args[5]).write_bytes(b"fake-7z")
+
+    monkeypatch.setattr(backup, "_run_7z_step", _step)
+
+
+@pytest.mark.usefixtures("fake_7z")
+def test_backup_removes_the_staging_folder_of_a_killed_run(tmp_path: Path) -> None:
+    config, adapters = _backup_inputs(tmp_path)
+    code = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from readers import backup\n"
+        "archive, dest = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "def collect(root, key, destination):\n"
+        "    print(destination.parent, flush=True)\n"
+        "    time.sleep(60)\n"
+        "backup.execute_backup(\n"
+        "    backup.BackupConfig(archive_path=archive, dest_dir=dest, wechat_root=dest, wechat_key=dest),\n"
+        "    backup.BackupAdapters(refresh=lambda a: (True, 'ok'), read_password=lambda: 'StrongPass123!',\n"
+        "                          find_7z=lambda: Path('7z.exe'), collect_wechat=collect))\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(config.archive_path), str(config.dest_dir)],
+        stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    left = Path(child.stdout.readline().strip())
+    child.kill()
+    child.communicate()
+    assert (left / "archive.db").exists()
+
+    os.utime(left, (0, 0))
+    report, exit_code = backup.execute_backup(config, adapters)
+    assert exit_code == 0
+    assert report["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+    assert not left.exists()
+    assert not list(Path(tempfile.gettempdir()).glob(backup.STAGING_PREFIX + "*"))
+
+    again, _ = backup.execute_backup(config, adapters)
+    assert "leftover_snapshots" not in again
+
+
+def test_failed_backup_still_sweeps_and_reports(tmp_path: Path) -> None:
+    config, adapters = _backup_inputs(tmp_path)
+    old = _old_folder(backup.STAGING_PREFIX + "old")
+
+    report, exit_code = backup.execute_backup(replace(config, dest_dir=None), adapters)
+
+    assert exit_code == 1 and report["backup"]["ok"] is False
+    assert report["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+    assert not old.exists()
+
+
+@pytest.mark.usefixtures("fake_7z")
+def test_backup_reports_a_leftover_it_cannot_delete_without_failing(tmp_path: Path) -> None:
+    config, adapters = _backup_inputs(tmp_path)
+    in_use = _old_folder(backup.STAGING_PREFIX + "in-use")
+
+    with open(in_use / "archive.db", "rb"):
+        report, exit_code = backup.execute_backup(config, adapters)
+
+    assert exit_code == 0
+    assert report["leftover_snapshots"] == {"removed": 0, "not_removed": [str(in_use)]}
+
+
+@pytest.mark.usefixtures("fake_7z")
+def test_backup_and_reader_sweeps_do_not_match_each_other(tmp_path: Path) -> None:
+    for prefix in (teams_snapshot.TEMP_PREFIX, line_db.TEMP_PREFIX, wechat_store.TEMP_PREFIX):
+        assert not backup.STAGING_PREFIX.startswith(prefix)
+        assert not prefix.startswith(backup.STAGING_PREFIX)
+
+    config, adapters = _backup_inputs(tmp_path)
+    reader_folder = _old_folder(wechat_store.TEMP_PREFIX + "old")
+    report, _ = backup.execute_backup(config, adapters)
+
+    assert reader_folder.exists()
+    assert "leftover_snapshots" not in report

@@ -2,21 +2,25 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from conftest import settings_args
 
+from readers import wechat
 from readers.archive import Archive
 from readers.refresh import RefreshOutcome, run_refresh
 from readers.snapshot_dir import LEFTOVER_MIN_AGE_SECONDS, remove_snapshot_dir, sweep_leftovers
 from readers.teams.cli import main as teams_main
 from readers.teams.snapshot import SnapshotError, ingest_cache, read_cache_messages
+from readers.wechat_store import TEMP_PREFIX as WECHAT_PREFIX
+from readers.wechat_store import PlaintextCleanupError
 
 PREFIX = "teams-reader-"
 
@@ -255,3 +259,115 @@ def test_reader_command_sweeps_its_own_prefix(tmp_path, module, prefix):
     assert proc.returncode == 1 and "error" in json.loads(proc.stdout)
     assert not old.exists()
     assert recent.exists()
+
+
+class _EmptyStore:
+    """A store with no conversations; enough for `wechat-reader conversations`."""
+
+    def __init__(self, folder: Path) -> None:
+        self._session_db = folder / "session.db"
+        with closing(sqlite3.connect(self._session_db)) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS SessionTable (username TEXT, unread_count INTEGER, summary TEXT,"
+                " last_timestamp INTEGER, last_msg_type INTEGER, last_msg_sender TEXT)"
+            )
+
+    def session_db_path(self) -> str:
+        return str(self._session_db)
+
+    def contact_names(self) -> dict[str, str]:
+        return {}
+
+
+def _wechat(capsys, store_factory, *argv) -> tuple[int, dict]:
+    code = wechat.main(list(argv or ["conversations"]), store_factory=store_factory)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_wechat_command_removes_the_folder_of_a_killed_run(tmp_path, capsys):
+    code = (
+        "import time\n"
+        "from types import SimpleNamespace\n"
+        "from readers.wechat_store import WeChatCliStore\n"
+        "class Cache: pass\n"
+        "with WeChatCliStore.open(app_factory=lambda: SimpleNamespace(db_dir='fictional'), db_cache_cls=Cache):\n"
+        "    open(Cache.CACHE_DIR + '/message_0.db', 'w').write('fictional')\n"
+        "    print(Cache.CACHE_DIR, flush=True)\n"
+        "    time.sleep(60)\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    left = Path(child.stdout.readline().strip())
+    child.kill()
+    child.communicate()
+    assert (left / "message_0.db").exists() and left.name.startswith(WECHAT_PREFIX)
+
+    os.utime(left, (0, 0))
+    code, out = _wechat(capsys, lambda: nullcontext(_EmptyStore(tmp_path)))
+    assert code == 0 and out["conversations"] == []
+    assert out["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+    assert not left.exists()
+
+    _, again = _wechat(capsys, lambda: nullcontext(_EmptyStore(tmp_path)))
+    assert "leftover_snapshots" not in again
+
+
+def test_wechat_sweep_covers_decoder_folders_and_leaves_the_rest_whole(tmp_path, capsys):
+    decoder = _snapshot(WECHAT_PREFIX + "decode-old", age=OLD)
+    recent = _snapshot(WECHAT_PREFIX + "recent", age=RECENT)
+    other = _snapshot(PREFIX + "old", age=OLD)
+    in_use = _snapshot(WECHAT_PREFIX + "in-use", age=OLD)
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "keep.txt").write_text("fictional", encoding="utf-8")
+    link = Path(tempfile.gettempdir()) / (WECHAT_PREFIX + "junction")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    os.utime(target, (0, 0))
+
+    with open(in_use / "leveldb" / "000001.ldb", encoding="utf-8"):
+        code, out = _wechat(capsys, lambda: nullcontext(_EmptyStore(tmp_path)))
+
+    assert code == 0
+    assert out["leftover_snapshots"] == {"removed": 1, "not_removed": [str(in_use)]}
+    assert not decoder.exists()
+    assert recent.exists() and other.exists() and (in_use / "leveldb" / "000001.ldb").exists()
+    assert link.is_junction() and (target / "keep.txt").exists()
+
+
+@contextmanager
+def _store_that_raises(error: Exception):
+    raise error
+    yield  # pragma: no cover
+
+
+@pytest.mark.parametrize(("error", "exit_code"), [
+    (RuntimeError("fictional: cannot open the store"), 1),
+    (PlaintextCleanupError("fictional-folder"), 3),
+])
+def test_wechat_failed_command_still_reports_the_sweep(capsys, error, exit_code):
+    old = _snapshot(WECHAT_PREFIX + "old", age=OLD)
+
+    code, out = _wechat(capsys, lambda: _store_that_raises(error))
+    assert code == exit_code and "error" in out
+    assert out["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+    assert not old.exists()
+
+    code, again = _wechat(capsys, lambda: _store_that_raises(error))
+    assert code == exit_code and "leftover_snapshots" not in again
+
+
+def test_wechat_error_result_reports_the_sweep(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(wechat, "download_media", lambda *a, **k: {"error": "fictional lookup error"})
+    _snapshot(WECHAT_PREFIX + "old", age=OLD)
+
+    code, out = _wechat(
+        capsys, lambda: nullcontext(None), "download", "1", "--conversation", "wxid_demo", "--to", str(tmp_path)
+    )
+    assert code == 1 and out["error"] == "fictional lookup error"
+    assert out["leftover_snapshots"] == {"removed": 1, "not_removed": []}
+
+
+def test_wechat_invalid_arguments_do_not_sweep(capsys):
+    old = _snapshot(WECHAT_PREFIX + "old", age=OLD)
+    code, out = _wechat(capsys, lambda: nullcontext(None), "conversations", "--limit", "0")
+    assert code == 1 and "leftover_snapshots" not in out
+    assert old.exists()
