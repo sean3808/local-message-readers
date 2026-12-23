@@ -48,6 +48,25 @@ def files_below(folder):
     return found
 
 
+def replace_with_junction(target, link):
+    # Put a junction to target at link, in place of a folder that is there
+    import _winapi
+
+    # The reader lists the temp folder while this runs. CreateJunction makes a folder and reopens it unshared,
+    # which fails while a listing has it open and leaves the plain folder behind, so try again
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if os.path.lexists(link):
+                os.rmdir(link)
+            _winapi.CreateJunction(target, link)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 # A decoder that does not read its input is what "deaf" stands for
 deaf = mode.startswith("deaf-")
 mode = mode.removeprefix("deaf-")
@@ -79,27 +98,10 @@ elif mode == "both":
 elif mode == "folder":
     os.mkdir(os.path.join(output, "full"))
 elif mode in ("link", "linked-output"):
-    import _winapi
-
     target = os.path.join(record, "elsewhere")
     os.makedirs(target, exist_ok=True)
     write(os.path.join(target, "full"), payload)
-    if mode == "link":
-        _winapi.CreateJunction(target, os.path.join(output, "full"))
-    else:
-        # The reader lists the temp folder while this runs. CreateJunction makes a folder and reopens it unshared,
-        # which fails while a listing has it open and leaves the plain folder behind, so try again
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                if os.path.lexists(output):
-                    os.rmdir(output)
-                _winapi.CreateJunction(target, output)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.01)
+    replace_with_junction(target, os.path.join(output, "full") if mode == "link" else output)
 elif mode == "sleep":
     time.sleep(60)
 elif mode == "flood":
