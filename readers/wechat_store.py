@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator
@@ -19,6 +18,8 @@ from wechat_cli.core.messages import (
     _load_search_contexts_from_db as _default_load_search_contexts_from_db,
     resolve_chat_context as _default_resolve_chat_context,
 )
+
+from readers.snapshot_dir import remove_tree
 
 TEMP_PREFIX = "wechat-reader-"
 
@@ -157,6 +158,6 @@ class WeChatCliStore(AppContextStore):
         try:
             yield cls(app_factory())
         finally:
-            shutil.rmtree(cache_dir, ignore_errors=True)
+            remove_tree(cache_dir)
             if os.path.exists(cache_dir):
                 raise PlaintextCleanupError(cache_dir)

@@ -1,13 +1,16 @@
 """Snapshot directory cleanup and the sweep of leftovers from interrupted runs (#61). All data is fictional."""
 
+import _winapi
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -23,7 +26,7 @@ from readers.teams.cli import main as teams_main
 from readers.teams.snapshot import SnapshotError, ingest_cache, read_cache_messages
 from readers.wechat_decoder import attempt_folder
 from readers.wechat_store import TEMP_PREFIX as WECHAT_PREFIX
-from readers.wechat_store import PlaintextCleanupError
+from readers.wechat_store import PlaintextCleanupError, WeChatCliStore
 
 PREFIX = "teams-reader-"
 
@@ -378,3 +381,127 @@ def test_the_line_sweep_covers_decoder_folders():
 
     assert sweep_leftovers(LINE_PREFIX).removed == 1
     assert not old.exists()
+
+
+@pytest.fixture
+def read_only(tmp_path):
+    """Set the read-only attribute; every file is writable again after the test, whatever its outcome."""
+
+    def apply(*paths: Path) -> None:
+        for path in paths:
+            os.chmod(path, stat.S_IREAD, follow_symlinks=False)  # a junction itself, not its target
+            assert not os.lstat(path).st_mode & stat.S_IWRITE
+
+    yield apply
+    for root in (Path(tempfile.gettempdir()), tmp_path):
+        for path in root.rglob("*"):
+            os.chmod(path, stat.S_IWRITE)
+
+
+def _is_read_only(path: Path) -> bool:
+    return not path.stat().st_mode & stat.S_IWRITE
+
+
+def test_sweep_removes_a_leftover_with_a_read_only_file(read_only):
+    old = _snapshot(WECHAT_PREFIX + "decode-old", age=OLD)
+    read_only(old / "leveldb" / "000001.ldb")
+
+    assert sweep_leftovers(WECHAT_PREFIX).as_json() == {"removed": 1, "not_removed": []}
+    assert not list(Path(tempfile.gettempdir()).glob(WECHAT_PREFIX + "*"))
+
+
+def test_sweep_removes_a_leftover_with_read_only_folders(read_only):
+    old = _snapshot(PREFIX + "old", age=OLD)
+    read_only(old / "leveldb" / "000001.ldb", old / "leveldb", old)
+
+    assert sweep_leftovers(PREFIX).as_json() == {"removed": 1, "not_removed": []}
+    assert not list(Path(tempfile.gettempdir()).glob(PREFIX + "*"))
+
+
+@pytest.mark.parametrize("target", ["leveldb/000001.ldb", "leveldb", "."], ids=["file", "subfolder", "folder"])
+def test_remove_snapshot_dir_removes_what_is_read_only(read_only, target):
+    path = _snapshot(PREFIX + "own", age=0)
+    read_only(path / target)
+    failures: list[str] = []
+
+    remove_snapshot_dir(path, failures)
+
+    assert failures == []
+    assert not path.exists()
+
+
+def test_wechat_store_removes_its_folder_with_a_read_only_file(read_only):
+    class Cache:
+        pass
+
+    with WeChatCliStore.open(app_factory=lambda: SimpleNamespace(db_dir="fictional"), db_cache_cls=Cache):
+        plaintext = Path(Cache.CACHE_DIR) / "message_0.db"
+        plaintext.write_text("fictional", encoding="utf-8")
+        read_only(plaintext)
+
+    assert not Path(Cache.CACHE_DIR).exists()
+
+
+def test_sweep_leaves_a_read_only_leftover_in_use_whole(read_only):
+    in_use = _snapshot(PREFIX + "in-use", age=OLD)
+    kept = in_use / "kept.ldb"
+    kept.write_text("fictional", encoding="utf-8")
+    read_only(kept)
+    os.utime(in_use, (0, 0))
+
+    with open(in_use / "leveldb" / "000001.ldb", encoding="utf-8"):
+        assert sweep_leftovers(PREFIX).as_json() == {"removed": 0, "not_removed": [str(in_use)]}
+
+    assert kept.read_text(encoding="utf-8") == "fictional"
+    assert (in_use / "leveldb" / "000001.ldb").read_text(encoding="utf-8") == "fictional"
+
+
+@pytest.mark.parametrize("read_only_link", [False, True], ids=["writable-link", "read-only-link"])
+def test_removal_does_not_change_what_a_junction_points_to(tmp_path, read_only, read_only_link):
+    target = tmp_path / "target"
+    target.mkdir()
+    keep = target / "keep.txt"
+    keep.write_text("fictional", encoding="utf-8")
+    path = _snapshot(PREFIX + "own", age=0)
+    link = path / "leveldb" / "link"
+    _winapi.CreateJunction(str(target), str(link))
+    try:
+        read_only(keep, target, *([link] if read_only_link else []))
+        failures: list[str] = []
+
+        remove_snapshot_dir(path, failures)
+
+        assert failures == [] and not path.exists()
+        assert keep.read_text(encoding="utf-8") == "fictional"
+        assert _is_read_only(keep) and _is_read_only(target)
+    finally:
+        if os.path.lexists(link):
+            os.chmod(link, stat.S_IWRITE, follow_symlinks=False)
+            os.rmdir(link)
+
+
+def test_removal_does_not_change_a_file_hard_linked_from_outside(tmp_path, read_only):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("fictional", encoding="utf-8")
+    path = _snapshot(PREFIX + "own", age=0)
+    os.link(outside, path / "leveldb" / "linked.txt")
+    read_only(outside)
+    failures: list[str] = []
+
+    remove_snapshot_dir(path, failures)
+
+    assert outside.read_text(encoding="utf-8") == "fictional"
+    assert _is_read_only(outside)
+    assert failures == [f"Temporary snapshot could not be deleted: {path}"]
+
+
+def test_remove_snapshot_dir_removes_a_read_only_file_hard_linked_only_inside(read_only):
+    path = _snapshot(PREFIX + "own", age=0)
+    os.link(path / "leveldb" / "000001.ldb", path / "second.ldb")
+    read_only(path / "second.ldb")
+    failures: list[str] = []
+
+    remove_snapshot_dir(path, failures)
+
+    assert failures == []
+    assert not path.exists()

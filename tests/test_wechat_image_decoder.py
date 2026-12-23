@@ -568,7 +568,7 @@ def test_interrupt_during_decoding_removes_the_temp_folder(env: Env, monkeypatch
 
 
 def test_temp_folder_that_cannot_be_deleted_is_reported(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wechat_decoder.shutil, "rmtree", lambda *args, **kwargs: None)
+    monkeypatch.setattr("readers.snapshot_dir.shutil.rmtree", lambda *args, **kwargs: None)
     monkeypatch.setattr(wechat_decoder, "CLEANUP_SECONDS", 0)
     env.file("medium", _sealed("exit"))
     env.message()
@@ -648,7 +648,7 @@ def test_unreadable_smaller_file_is_not_listed_in_failures(env: Env, monkeypatch
 def test_cleanup_failure_after_a_successful_decode_leaves_nothing_in_to(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(wechat_decoder.shutil, "rmtree", lambda *args, **kwargs: None)
+    monkeypatch.setattr("readers.snapshot_dir.shutil.rmtree", lambda *args, **kwargs: None)
     monkeypatch.setattr(wechat_decoder, "CLEANUP_SECONDS", 0)
     env.file("medium", _sealed("ok"))
     env.message()
