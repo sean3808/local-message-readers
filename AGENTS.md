@@ -67,7 +67,11 @@ A problem that loses no message (a degraded field whose message was kept, a dama
 
 ## Leftover snapshots
 
-`teams-reader` and `line-reader` copy the local data into a temp directory for each refresh and delete it at the end. A terminated run cannot delete its copy, so a refresh first deletes directories with its own prefix (`teams-reader-`, `line-reader-`) that are over an hour old and not in use (`readers/snapshot_dir.py`), and reports them in `refresh.leftover_snapshots` (`{"removed", "not_removed"}`, absent when there were none; at the top level for `repair-fffd`).
+`teams-reader` and `line-reader` copy the local data into a temp directory for each refresh and delete it at the end. `wechat-reader` keeps decrypted data in `wechat-reader-*` directories (decoded images in `wechat-reader-decode-*`), and the backup stages unencrypted copies in a `local-readers-backup-*` directory. A terminated run cannot delete its directory, so a later run first deletes directories with its own prefix that are over an hour old and not in use (`readers/snapshot_dir.py`), and reports them as `leftover_snapshots` (`{"removed", "not_removed"}`, absent when there were none). A directory that cannot be deleted is listed in `not_removed` and does not change the result or the exit code.
+
+- `teams-reader`, `line-reader` (`teams-reader-`, `line-reader-`): swept by a refresh and reported in `refresh.leftover_snapshots` (at the top level for `repair-fffd`).
+- `wechat-reader` (`wechat-reader-`): swept by every command whose arguments are valid, before the store is opened; reported at the top level, also when the command then fails.
+- Backup (`local-readers-backup-`): swept at the start of every run; reported at the top level of the backup report, also when the backup then fails. Folders left by versions that used a generic temp name are not recognized and stay.
 
 ## Settings file
 
