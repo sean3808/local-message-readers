@@ -498,7 +498,7 @@ def test_a_decoder_that_does_not_read_its_input_still_finishes(
 def test_a_temp_folder_that_cannot_be_deleted_stops_with_exit_code_3(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(wechat_decoder.shutil, "rmtree", lambda *args, **kwargs: None)
+    monkeypatch.setattr("readers.snapshot_dir.shutil.rmtree", lambda *args, **kwargs: None)
     monkeypatch.setattr(wechat_decoder, "CLEANUP_SECONDS", 0)
     _winapi.CreateJunction(str(env.record), str(env.media / "junction"))
     env.use(line_image_decoder=env.decoder("full"))

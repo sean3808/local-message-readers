@@ -11,7 +11,6 @@ import contextlib
 import ctypes
 import hashlib
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -22,6 +21,7 @@ from collections.abc import Iterator
 from typing import IO
 
 from readers.safe_copy import is_reparse_or_symlink
+from readers.snapshot_dir import entries_below, remove_tree
 from readers.wechat_store import TEMP_PREFIX, PlaintextCleanupError
 
 DECODER_TIMEOUT_SECONDS = 60
@@ -113,28 +113,10 @@ def _complete(data: bytes, ext: str) -> bool:
     return len(data) >= 8 + int.from_bytes(data[4:8], "little")  # WEBP: the length the RIFF header declares
 
 
-def _entries(folder: str) -> Iterator[tuple[str, os.stat_result]]:
-    """Everything below folder, without following links or junctions."""
-    try:
-        with os.scandir(folder) as found:
-            paths = [entry.path for entry in found]
-    except OSError:
-        return
-    for path in paths:
-        try:
-            # Not DirEntry.stat(): on Windows its size lags behind for a file that is still being written
-            st = os.lstat(path)
-        except OSError:
-            continue
-        yield path, st
-        if stat.S_ISDIR(st.st_mode) and not is_reparse_or_symlink(st):
-            yield from _entries(path)
-
-
 def _bytes_in(folder: str, copied: dict[str, int]) -> int:
     """Bytes the decoder has added to its directory: a source copy (path: size) counts only for what it grew."""
     total = 0
-    for path, st in _entries(folder):
+    for path, st in entries_below(folder):
         if stat.S_ISREG(st.st_mode):
             total += max(0, st.st_size - copied.get(path, 0))
     return total
@@ -153,15 +135,11 @@ def attempt_folder(prefix: str = f"{TEMP_PREFIX}decode-") -> Iterator[str]:
 def _delete(folder: str) -> None:
     deadline = time.monotonic() + CLEANUP_SECONDS
     while True:
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder)
         if not os.path.lexists(folder):
             return
         if time.monotonic() >= deadline:
             raise PlaintextCleanupError(folder)
-        for path, st in _entries(folder):
-            if not is_reparse_or_symlink(st):
-                with contextlib.suppress(OSError):
-                    os.chmod(path, stat.S_IMODE(st.st_mode) | stat.S_IWRITE)
         time.sleep(_POLL_SECONDS)
 
 

@@ -51,7 +51,7 @@ def test_wechat_cli_store_raises_when_plaintext_dir_survives(
     class _DummyApp:
         db_dir = str(tmp_path)
 
-    monkeypatch.setattr("readers.wechat_store.shutil.rmtree", lambda *a, **k: None)
+    monkeypatch.setattr("readers.snapshot_dir.shutil.rmtree", lambda *a, **k: None)
     with pytest.raises(PlaintextCleanupError):
         # the run dir must live under tmp_path: rmtree is disabled here, so a dir in the real temp folder would leak and
         # break the WeChat smoke test's no-leftovers check
