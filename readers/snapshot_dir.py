@@ -12,6 +12,7 @@ import shutil
 import stat
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,13 +58,20 @@ def entries_below(folder: str) -> Iterator[tuple[str, os.stat_result]]:
             yield from entries_below(path)
 
 
-def _make_writable(path: str, st: os.stat_result) -> None:
-    """Clear the read-only attribute, unless it would reach outside the folder through a link."""
-    if is_reparse_or_symlink(st) or (stat.S_ISREG(st.st_mode) and st.st_nlink > 1):
-        return
-    if not st.st_mode & stat.S_IWRITE:
+def _clear_read_only(root: str, root_st: os.stat_result) -> None:
+    """Clear the read-only attribute in the folder: on a link itself, never on its target.
+
+    Hard links share one attribute, so a file that also has a name outside the folder is left as it is.
+    """
+    found = [(root, root_st), *entries_below(root)]
+    names_inside = Counter((st.st_dev, st.st_ino) for _, st in found)
+    for path, st in found:
+        if st.st_mode & stat.S_IWRITE:
+            continue
+        if not stat.S_ISDIR(st.st_mode) and names_inside[st.st_dev, st.st_ino] < st.st_nlink:
+            continue
         with contextlib.suppress(OSError):
-            os.chmod(path, stat.S_IMODE(st.st_mode) | stat.S_IWRITE)
+            os.chmod(path, stat.S_IMODE(st.st_mode) | stat.S_IWRITE, follow_symlinks=False)
 
 
 def remove_tree(path: str | Path) -> None:
@@ -74,9 +82,7 @@ def remove_tree(path: str | Path) -> None:
     except OSError:
         return
     if stat.S_ISDIR(st.st_mode) and not is_reparse_or_symlink(st):
-        _make_writable(root, st)
-        for entry, entry_st in entries_below(root):
-            _make_writable(entry, entry_st)
+        _clear_read_only(root, st)
     shutil.rmtree(root, ignore_errors=True)
 
 

@@ -388,7 +388,8 @@ def read_only(tmp_path):
 
     def apply(*paths: Path) -> None:
         for path in paths:
-            os.chmod(path, stat.S_IREAD)
+            os.chmod(path, stat.S_IREAD, follow_symlinks=False)  # a junction itself, not its target
+            assert not os.lstat(path).st_mode & stat.S_IWRITE
 
     yield apply
     for root in (Path(tempfile.gettempdir()), tmp_path):
@@ -489,3 +490,38 @@ def test_removal_does_not_change_a_file_hard_linked_from_outside(tmp_path, read_
     assert outside.read_text(encoding="utf-8") == "fictional"
     assert _is_read_only(outside)
     assert failures == [f"Temporary snapshot could not be deleted: {path}"]
+
+
+def test_remove_snapshot_dir_removes_a_read_only_file_hard_linked_only_inside(read_only):
+    path = _snapshot(PREFIX + "own", age=0)
+    os.link(path / "leveldb" / "000001.ldb", path / "second.ldb")
+    read_only(path / "second.ldb")
+    failures: list[str] = []
+
+    remove_snapshot_dir(path, failures)
+
+    assert failures == []
+    assert not path.exists()
+
+
+def test_removal_removes_a_read_only_junction_and_leaves_its_target(tmp_path, read_only):
+    target = tmp_path / "target"
+    target.mkdir()
+    keep = target / "keep.txt"
+    keep.write_text("fictional", encoding="utf-8")
+    path = _snapshot(PREFIX + "own", age=0)
+    link = path / "leveldb" / "link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    try:
+        read_only(keep, target, link)
+        failures: list[str] = []
+
+        remove_snapshot_dir(path, failures)
+
+        assert failures == [] and not path.exists()
+        assert keep.read_text(encoding="utf-8") == "fictional"
+        assert _is_read_only(keep) and _is_read_only(target)
+    finally:
+        if os.path.lexists(link):
+            os.chmod(link, stat.S_IWRITE, follow_symlinks=False)
+            os.rmdir(link)
