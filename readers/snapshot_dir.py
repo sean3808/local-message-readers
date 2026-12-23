@@ -6,13 +6,18 @@ chat data stays in the temp folder until a later run sweeps it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import stat
 import tempfile
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from readers.safe_copy import is_reparse_or_symlink
 
 LEFTOVER_MIN_AGE_SECONDS = 3600
 """Well above the longest normal run (a few minutes), so a concurrent run's directory is not a candidate."""
@@ -34,9 +39,50 @@ class LeftoverReport:
         return {"removed": self.removed, "not_removed": self.not_removed}
 
 
+def entries_below(folder: str) -> Iterator[tuple[str, os.stat_result]]:
+    """Everything below folder, without following links or junctions."""
+    try:
+        with os.scandir(folder) as found:
+            paths = [entry.path for entry in found]
+    except OSError:
+        return
+    for path in paths:
+        try:
+            # Not DirEntry.stat(): on Windows its size lags behind for a file that is still being written
+            st = os.lstat(path)
+        except OSError:
+            continue
+        yield path, st
+        if stat.S_ISDIR(st.st_mode) and not is_reparse_or_symlink(st):
+            yield from entries_below(path)
+
+
+def _make_writable(path: str, st: os.stat_result) -> None:
+    """Clear the read-only attribute, unless it would reach outside the folder through a link."""
+    if is_reparse_or_symlink(st) or (stat.S_ISREG(st.st_mode) and st.st_nlink > 1):
+        return
+    if not st.st_mode & stat.S_IWRITE:
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IMODE(st.st_mode) | stat.S_IWRITE)
+
+
+def remove_tree(path: str | Path) -> None:
+    """Delete a folder that may hold read-only files or folders; what cannot be deleted stays, without an error."""
+    root = os.fspath(path)
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return
+    if stat.S_ISDIR(st.st_mode) and not is_reparse_or_symlink(st):
+        _make_writable(root, st)
+        for entry, entry_st in entries_below(root):
+            _make_writable(entry, entry_st)
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def remove_snapshot_dir(path: str | Path, failures: list[str]) -> None:
     """Delete this run's own snapshot directory; one that cannot be deleted is reported, not raised."""
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path)
     if os.path.lexists(path):
         failures.append(f"Temporary snapshot could not be deleted: {path}")
 
@@ -68,7 +114,7 @@ def sweep_leftovers(prefix: str) -> LeftoverReport:
         except OSError:
             report.not_removed.append(str(path))
             continue
-        shutil.rmtree(claimed, ignore_errors=True)
+        remove_tree(claimed)
         if claimed.exists():
             report.not_removed.append(str(claimed))
         else:
