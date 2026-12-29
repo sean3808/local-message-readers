@@ -52,7 +52,8 @@ REQUIRED_MESSAGE_KEYS = {
 
 
 def _run_cli(archive_path: Path, *args: str) -> tuple[int, dict[str, Any]]:
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    # The reader's snapshots go to a folder of this test, so other runs on this computer do not show up there
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(archive_path.parent))}
     with tempfile.TemporaryDirectory(prefix="line-smoke-settings-") as folder:
         settings = settings_args(folder, archive_path=archive_path, profile_dir=None, backup_dest=None)
         proc = subprocess.run(
@@ -118,7 +119,7 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
     check(out["refresh"]["status"] in {"ok", "skipped"}, "out['refresh']['status'] in {'ok', 'skipped'}")
     _assert_messages(out["messages"])
 
-    leftovers = glob.glob(os.path.join(tempfile.gettempdir(), TEMP_PREFIX + "*"))
+    leftovers = glob.glob(os.path.join(glob.escape(str(tmp_path)), TEMP_PREFIX + "*"))
     check(not leftovers, 'not leftovers')
 
 
