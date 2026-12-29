@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Fixes
+
+- **`wechat-reader` now says when it cannot read a WeChat message database.** WeChat starts a new database from time to time, and the stored keys do not cover it. `messages`, `search` and `recent` left out all messages in such a database, or in one that could not be opened, and still looked complete. Each one is now listed in `failures`. For a new database, run `wechat-cli init` again with WeChat open (#109).
+
 ## [0.7.0] - 2026-12-24
 
 ### New
