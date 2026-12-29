@@ -88,13 +88,13 @@ class AppContextStore:
         return self._app.display_name_fn(user_id, names)
 
     def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+        # Upstream skips a database it cannot read without saying so, or fails on it, so it gets only the readable ones
+        shards, failures = self.open_message_shards()
         ctx = _default_resolve_chat_context(
-            conversation, self._app.msg_db_keys, self._app.cache, self._app.decrypted_dir
+            conversation, [rel_key for rel_key, _ in shards], self._app.cache, self._app.decrypted_dir
         )
         if not ctx:
             raise ValueError(f"conversation not found: {conversation}")
-        # Upstream leaves out a database it cannot read without saying so
-        _, failures = self.open_message_shards()
         return ctx, list(_default_iter_table_contexts(ctx)), failures
 
     def all_table_contexts(self, *, exclude_official: Callable[[str], bool]) -> tuple[list[dict[str, Any]], list[str]]:

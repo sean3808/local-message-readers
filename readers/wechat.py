@@ -454,6 +454,11 @@ def _find_message(store, ctx, message_id, target_ts):
             deduped.append(row)
 
     if not deduped:
+        if failures:
+            return None, failures, {
+                "error": f"Message not found: {message_id}; not every message database could be read, see failures",
+                "failures": failures,
+            }
         raise ValueError(f"Message not found: {message_id}")
     if len(deduped) > 1:
         deduped.sort(key=lambda row: int(row[2]))

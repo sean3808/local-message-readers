@@ -30,7 +30,7 @@ WeChat 4.x encrypted `.dat` images (`\x07\x08V1\x08\x07`, `\x07\x08V2\x08\x07`, 
 
 ### Calling without `--time`
 
-As a safety net when `--time` is omitted: identical duplicate rows across databases are deduplicated, multiple distinct messages with the same `local_id` return `{"error": "...", "alternatives": [{"time", "timestamp", "type"}, ...]}` (sorted by `timestamp`, exit `1`), and any unreadable shard fails closed with `{"error": "...", "failures": [...]}` (exit `1`).
+As a safety net when `--time` is omitted: identical duplicate rows across databases are deduplicated, multiple distinct messages with the same `local_id` return `{"error": "...", "alternatives": [{"time", "timestamp", "type"}, ...]}` (sorted by `timestamp`, exit `1`), and any unreadable shard fails closed with `{"error": "...", "failures": [...]}` (exit `1`). With `--time`, a message that is not found while a database could not be read returns the same two fields (exit `1`).
 
 ## Download JSON contract
 
