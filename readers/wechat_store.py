@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator
@@ -22,6 +23,8 @@ from wechat_cli.core.messages import (
 from readers.snapshot_dir import remove_tree
 
 TEMP_PREFIX = "wechat-reader-"
+# The databases that upstream find_msg_db_keys accepts
+_MESSAGE_DB_NAME = re.compile(r".*message_\d+\.db")
 
 
 class PlaintextCleanupError(RuntimeError):
@@ -49,7 +52,7 @@ class WeChatStore(Protocol):
 
     def display_name(self, user_id: str, names: dict[str, str]) -> str: ...
 
-    def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]]]: ...
+    def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]: ...
 
     def all_table_contexts(self, *, exclude_official: Callable[[str], bool]) -> tuple[list[dict[str, Any]], list[str]]: ...
 
@@ -84,22 +87,21 @@ class AppContextStore:
     def display_name(self, user_id: str, names: dict[str, str]) -> str:
         return self._app.display_name_fn(user_id, names)
 
-    def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
         ctx = _default_resolve_chat_context(
             conversation, self._app.msg_db_keys, self._app.cache, self._app.decrypted_dir
         )
         if not ctx:
             raise ValueError(f"conversation not found: {conversation}")
-        return ctx, list(_default_iter_table_contexts(ctx))
+        # Upstream leaves out a database it cannot read without saying so
+        _, failures = self.open_message_shards()
+        return ctx, list(_default_iter_table_contexts(ctx)), failures
 
     def all_table_contexts(self, *, exclude_official: Callable[[str], bool]) -> tuple[list[dict[str, Any]], list[str]]:
         names = self.contact_names()
         contexts: list[dict[str, Any]] = []
-        failures: list[str] = []
-        for rel_key in self._app.msg_db_keys:
-            path = self._app.cache.get(rel_key)
-            if not path:
-                continue
+        shards, failures = self.open_message_shards()
+        for rel_key, path in shards:
             try:
                 with closing(sqlite3.connect(path)) as conn:
                     # For a table that cannot be mapped to a conversation id, the results cannot be attributed; skip it
@@ -112,9 +114,23 @@ class AppContextStore:
                 failures.append(f"{rel_key}: {e}")
         return contexts, failures
 
+    def _shards_without_key(self) -> list[str]:
+        """Message databases on disk that `wechat-cli init` has not seen: WeChat starts a new one from time to time."""
+        known = {key.replace("\\", "/") for key in self._app.msg_db_keys}
+        try:
+            names = os.listdir(os.path.join(self._app.db_dir, "message"))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        on_disk = (f"message/{name}" for name in sorted(names) if _MESSAGE_DB_NAME.fullmatch(name))
+        return [path for path in on_disk if path not in known]
+
     def open_message_shards(self) -> tuple[list[tuple[str, str]], list[str]]:
+        """Every readable message database as (key, decrypted path), and a failure for each one that cannot be read."""
         shards: list[tuple[str, str]] = []
-        failures: list[str] = []
+        failures = [
+            f"{path}: no stored key, so its messages are missing; run `wechat-cli init` again with WeChat open"
+            for path in self._shards_without_key()
+        ]
         for rel_key in self._app.msg_db_keys:
             shard_disk_path = os.path.join(self._app.db_dir, rel_key)
             try:
@@ -126,6 +142,9 @@ class AppContextStore:
                 continue
             try:
                 db_path = self._app.cache.get(rel_key)
+                if db_path:
+                    with closing(sqlite3.connect(db_path)) as conn:
+                        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
             except Exception:  # noqa: BLE001
                 db_path = None
             if not db_path:

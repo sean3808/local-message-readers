@@ -51,3 +51,5 @@ Install: `uv sync`. The upstream is pinned to the commit of upstream PR #22, see
 ## Key
 
 Key: with WeChat open, run once (PowerShell) `uv run wechat-cli init --db-dir "$env:USERPROFILE\Documents\xwechat_files\<wxid folder>\db_storage"`.
+
+WeChat starts a new message database from time to time, and `init` stores keys only for the databases that exist when it runs. `messages`, `search` and `recent` list every message database that has no key or cannot be opened in `failures` and return the messages of the others. Run `init` again when an entry says that a database has no stored key.

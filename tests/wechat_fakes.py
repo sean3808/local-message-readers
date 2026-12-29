@@ -102,7 +102,7 @@ class FakeWeChatStore:
     def display_name(self, user_id: str, names: dict[str, str]) -> str:
         return names.get(user_id, user_id)
 
-    def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def resolve_table_contexts(self, conversation: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
         matches = [
             c
             for c in self._contexts
@@ -110,7 +110,7 @@ class FakeWeChatStore:
         ]
         if not matches:
             raise ValueError(f"conversation not found: {conversation}")
-        return matches[0], matches
+        return matches[0], matches, []
 
     def all_table_contexts(self, *, exclude_official: Callable[[str], bool]) -> tuple[list[dict[str, Any]], list[str]]:
         return [c for c in self._contexts if c["username"] and not exclude_official(c["username"])], []
