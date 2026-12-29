@@ -24,14 +24,6 @@ Each message's `attachments` lists the attachment `name` and `url` (may be null)
 
 On the first download, a Microsoft device-code sign-in URL and code are shown on stderr. The credential is stored in `%LOCALAPPDATA%\local-message-readers\graph-token-cache.bin`, encrypted with DPAPI and bound to the Windows user. The `Files.Read.All` permission can read the entire personal OneDrive; delete the cache file to remove the local credential, or remove Microsoft Graph Command Line Tools under the Microsoft account privacy page (Apps and services) to revoke the grant.
 
-## One-time maintenance
-
-One-time repair of old U+FFFD decoding damage: `uv run teams-reader repair-fffd` previews; after confirming, add `--write` to apply. It is limited to the default archive and requires a non-stale backup.
-
-One-time rewrite of archived Chinese system-event texts (such as the old "member added" text) to the current English text: `uv run teams-reader migrate-system-text` previews; after confirming, add `--write` to apply. It touches only rows of type `system` whose text is exactly an old description, keeps versions unchanged, is idempotent, and has the same default-archive and non-stale-backup guards as `repair-fffd`.
-
-One-time removal of already-archived cache-only placeholder messages (`id = "-1"`): `uv run teams-reader clean-placeholder-messages` previews; after confirming, add `--write` to apply. It removes only `sources == ["cache"]` rows from `messages` and `cache_messages`, recalculates affected conversations' `last_message_time` / `last_message_timestamp`, is idempotent, and has the same default-archive and non-stale-backup guards as `repair-fffd`.
-
 ## Data freshness
 
 Data freshness: check `refresh.status` and `refresh.current_up_to` in the output (`null` when the cache was never synced successfully; the reason is in `refresh.current_up_to_reason`). `refresh.current_up_to` is when the reader read the local data, not when Teams last synced, so the reader cannot tell that Teams was closed or behind; the agent checks that as described in `skills/message-reader/SKILL.md` > "Is the channel behind?". `backup.stale` being true means no successful backup for more than 8 days, and the user must be told.

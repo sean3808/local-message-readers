@@ -23,7 +23,7 @@ from readers.line.db import TEMP_PREFIX as LINE_PREFIX
 from readers.refresh import RefreshOutcome, run_refresh
 from readers.snapshot_dir import LEFTOVER_MIN_AGE_SECONDS, remove_snapshot_dir, sweep_leftovers
 from readers.teams.cli import main as teams_main
-from readers.teams.snapshot import SnapshotError, ingest_cache, read_cache_messages
+from readers.teams.snapshot import SnapshotError, ingest_cache
 from readers.wechat_decoder import attempt_folder
 from readers.wechat_store import TEMP_PREFIX as WECHAT_PREFIX
 from readers.wechat_store import PlaintextCleanupError, WeChatCliStore
@@ -157,26 +157,6 @@ def _hold(files, result=None, error: Exception | None = None):
     return load
 
 
-@pytest.mark.usefixtures("path_as_database")
-def test_read_cache_messages_with_a_locked_file_returns_and_reports(tmp_path, held_files):
-    failures: list[str] = []
-    with patch("readers.teams.snapshot.load_latest_replychain_records", _hold(held_files, {})):
-        assert read_cache_messages(_profile(tmp_path), failures) == []
-    assert len(failures) == 1 and "could not be deleted" in failures[0]
-
-
-@pytest.mark.usefixtures("path_as_database")
-def test_read_cache_messages_keeps_the_original_error_when_a_file_is_locked(tmp_path, held_files):
-    failures: list[str] = []
-    loader = _hold(held_files, error=SnapshotError("replychains store not found"))
-    with (
-        patch("readers.teams.snapshot.load_latest_replychain_records", loader),
-        pytest.raises(SnapshotError, match="replychains store not found"),
-    ):
-        read_cache_messages(_profile(tmp_path), failures)
-    assert len(failures) == 1
-
-
 def test_ingest_cache_reports_a_locked_copy_when_copying_failed(tmp_path, held_files):
     def copy(_profile_dir, cache_dir):
         (Path(cache_dir) / "000001.ldb").write_text("fictional", encoding="utf-8")
@@ -201,17 +181,13 @@ def test_ingest_cache_reports_a_locked_copy_when_conversations_cannot_be_read(tm
 
 
 @pytest.mark.usefixtures("path_as_database")
-@pytest.mark.parametrize(("command", "loader"), [
-    ("conversations", "load_latest_conversation_records"),
-    ("repair-fffd", "load_latest_replychain_records"),
-])
-def test_command_error_names_a_locked_copy(tmp_path, held_files, capsys, command, loader):
+def test_command_error_names_a_locked_copy(tmp_path, held_files, capsys):
     archive_path = tmp_path / "a.db"
     Archive(db_path=archive_path)
-    with patch(f"readers.teams.snapshot.{loader}", _hold(held_files, error=SnapshotError("fictional read error"))):
+    with patch("readers.teams.snapshot.load_latest_conversation_records", _hold(held_files, error=SnapshotError("fictional read error"))):
         code = teams_main([
             *settings_args(tmp_path), "--archive-path", str(archive_path),
-            "--profile-dir", str(_profile(tmp_path)), command,
+            "--profile-dir", str(_profile(tmp_path)), "conversations",
         ])
     error = json.loads(capsys.readouterr().out)["error"]
     assert code == 1 and held_files

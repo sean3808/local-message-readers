@@ -4,7 +4,7 @@ What a user can do with the readers, and how to prove that it works. Read the ma
 
 - [Read messages](read-messages.md): `conversations`, `messages`, `search`, `recent` of all three readers.
 - [Download files](download-files.md): `download` of all three readers.
-- [Back up and maintain the archive](archive.md): the backup, `import-export` and the one-time repairs.
+- [Back up and maintain the archive](archive.md): the backup and `import-export`.
 
 ## Rules for every recipe
 

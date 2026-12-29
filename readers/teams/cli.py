@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from readers.archive import Archive, get_default_archive_path
+from readers.archive import Archive
 from readers.archive_cli import (
     ARCHIVE_QUERY_COMMANDS,
     add_archive_common_flags,
@@ -31,19 +31,13 @@ from readers.refresh import (
 )
 from readers.settings import get_setting
 from readers.settings import configure as configure_settings
-from readers.snapshot_dir import sweep_leftovers
 from readers.teams.download import download_message
 from readers.teams.export import import_export
-from readers.teams.placeholder import clean_placeholder_messages
 from readers.teams.reconcile import reconcile_export
-from readers.teams.repair import repair_fffd
-from readers.teams.system_text import migrate_system_text
 from readers.teams.snapshot import (
     TEMP_PREFIX,
-    SnapshotError,
     get_tfl_profile_dir,
     ingest_cache,
-    read_cache_messages,
 )
 
 
@@ -171,17 +165,6 @@ def _parser() -> argparse.ArgumentParser:
         help="Maximum number of locators printed per kind of difference (default 0 = all)",
     )
 
-    repair = sub.add_parser("repair-fffd", parents=[sub_common], help="One-time repair of U+FFFD messages")
-    repair.description = "One-time repair of U+FFFD messages; previews by default, use --write to apply."
-    repair.add_argument("--write", action="store_true", help="Actually write the repair result")
-
-    mig = sub.add_parser("migrate-system-text", parents=[sub_common], help="One-time rewrite of old Chinese system-event texts to English")
-    mig.description = "One-time rewrite of archived Chinese system-event texts (#39) to the English text; previews by default, use --write to apply."
-    mig.add_argument("--write", action="store_true", help="Actually write the migration result")
-
-    clean = sub.add_parser("clean-placeholder-messages", parents=[sub_common], help="One-time removal of archived cache placeholder messages (id -1)")
-    clean.description = "One-time removal of cache-only placeholder messages (id -1); previews by default, use --write to apply."
-    clean.add_argument("--write", action="store_true", help="Actually delete the placeholder messages")
     return p
 
 
@@ -204,19 +187,6 @@ def _profile_dir(args: argparse.Namespace) -> Path:
     return Path(override) if override else get_tfl_profile_dir()
 
 
-def _open_one_shot_archive(args: argparse.Namespace, failures: list[str]) -> Archive:
-    """Open the archive for a one-shot repair command: read-only preview, or --write guarded by target and backup."""
-    if not args.write:
-        return Archive.open_read_only(args.archive_path)
-    default_path = get_default_archive_path()
-    selected_path = Path(args.archive_path) if args.archive_path is not None else default_path
-    if selected_path.resolve() != default_path.resolve():
-        raise RuntimeError("Writes are allowed only to the default archive; the given path does not match the backup log")
-    if backup_status(failures)["stale"]:
-        raise RuntimeError("No successful backup yet or the backup is stale; refusing to write")
-    return Archive.open_existing_for_write(args.archive_path)
-
-
 def _error_with_failures(error: str, failures: list[str]) -> str:
     """Add the failures an error does not mention yet, for errors whose output has no `failures` field."""
     return "; ".join([error, *(f for f in failures if f not in error)])
@@ -232,26 +202,6 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         return reconcile_export(
             Archive.open_read_only(args.archive_path), args.path, failures=failures, locator_limit=args.limit
         )
-
-    if args.cmd == "repair-fffd":
-        archive = _open_one_shot_archive(args, failures)
-        cache_failures: list[str] = []
-        leftovers = sweep_leftovers(TEMP_PREFIX).as_json()
-        try:
-            messages = read_cache_messages(_profile_dir(args), cache_failures)
-        except SnapshotError as e:
-            raise SnapshotError(_error_with_failures(str(e), cache_failures)) from e
-        result = repair_fffd(archive, messages, write=args.write)
-        result["cache_read_failures"] = cache_failures
-        if leftovers:
-            result["leftover_snapshots"] = leftovers
-        return result
-
-    if args.cmd == "migrate-system-text":
-        return migrate_system_text(_open_one_shot_archive(args, failures), write=args.write)
-
-    if args.cmd == "clean-placeholder-messages":
-        return clean_placeholder_messages(_open_one_shot_archive(args, failures), write=args.write)
 
     archive = (Archive.open_read_only(args.archive_path) if args.cmd == "download" and args.no_refresh
                else Archive(db_path=args.archive_path))

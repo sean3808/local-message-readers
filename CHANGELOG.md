@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Removed
+
+- **`teams-reader` no longer has `repair-fffd`, `migrate-system-text` and `clean-placeholder-messages`.** They repaired rows that early versions had written to the archive. If your archive is from before 0.3.0 and you never ran them, run them with 0.7.1 before you update.
+
 ## [0.7.1] - 2026-12-29
 
 ### Fixes

@@ -117,16 +117,11 @@ def test_old_archive_is_refused_read_only_until_a_normal_command_upgrades_it(tmp
     read_only_commands = [
         ["--no-refresh", "download", "m1", "--to", str(tmp_path)],
         ["reconcile", str(tmp_path / "missing-export.json")],
-        ["repair-fffd"],
-        ["migrate-system-text"],
-        ["clean-placeholder-messages"],
     ]
     for command in read_only_commands:
         code, out = run(*command)
         assert code == 1
         assert "user_version=2" in out["error"], command
-    with pytest.raises(RuntimeError, match="user_version=2"):
-        Archive.open_existing_for_write(path)
 
     # A backup taken before the upgrade copies the old layout as it is
     copy = tmp_path / "copy" / "archive.db"
@@ -135,8 +130,6 @@ def test_old_archive_is_refused_read_only_until_a_normal_command_upgrades_it(tmp
     code, out = run("--no-refresh", "messages", "c1")
     assert code == 0
     assert (out["messages"][0]["text"], *_facts(out["messages"][0])) == ("Fictional text", None, None)
-    code, out = run("migrate-system-text")
-    assert code == 0, out
     assert _stored(Archive.open_read_only(path))["text"] == "Fictional text"
     # The backup copy is restored by opening it
     assert _stored(Archive(copy))["text"] == "Fictional text"
