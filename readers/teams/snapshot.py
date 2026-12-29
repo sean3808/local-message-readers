@@ -15,7 +15,7 @@ from typing import Any
 
 from ccl_chromium_reader.ccl_chromium_indexeddb import WrappedIndexDB
 
-from readers.archive import Archive, sync_time_now
+from readers.archive import Archive, CacheReadState, sync_time_now
 from readers.refresh import RefreshOutcome
 from readers.settings import get_path_setting
 from readers.snapshot_dir import remove_snapshot_dir
@@ -29,6 +29,7 @@ from readers.teams.normalizer import (
     derive_unread,
     normalize_teams_message,
 )
+from readers.teams.unchanged import ReplychainRecords
 
 TEMP_PREFIX = "teams-reader-"
 DEFAULT_PROFILE_REL = (
@@ -128,32 +129,16 @@ def _load_latest_store_records(
     return {k: rec for k, (_, rec) in latest_entries.items() if rec is not None}
 
 
-def _load_latest_records(
-    db: WrappedIndexDB,
-    db_marker: str,
-    store_name: str,
-    required: bool,
-    failures: list[str] | None = None,
-    failed_keys: set[Any] | None = None,
-) -> dict[Any, Any]:
-    """Read the given store from the opened IndexedDB snapshot and return {key: latest record} (the one with the largest ldb_seq_no wins).
-
-    With required=False, a missing database or store returns an empty dict; otherwise SnapshotError is raised.
-    """
+def _open_store(db: WrappedIndexDB, db_marker: str, store_name: str) -> Any:
+    """Return the store of the opened IndexedDB snapshot; raises SnapshotError if the database or store is missing."""
     db_id = next((i for i in db.database_ids if f":{db_marker}:" in i.name), None)
     if not db_id:
-        if required:
-            raise SnapshotError(f"{db_marker} database not found in IndexedDB")
-        return {}
+        raise SnapshotError(f"{db_marker} database not found in IndexedDB")
 
     target_db = db[db_id]
     if store_name not in target_db:
-        if required:
-            raise SnapshotError(f"{store_name} store not found in the {db_marker} database")
-        return {}
-
-    store = target_db.get_object_store_by_name(store_name)
-    return _load_latest_store_records(store, store_name, failures=failures, failed_keys=failed_keys)
+        raise SnapshotError(f"{store_name} store not found in the {db_marker} database")
+    return target_db.get_object_store_by_name(store_name)
 
 
 def load_latest_conversation_records(
@@ -162,10 +147,8 @@ def load_latest_conversation_records(
     failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
     """Read the snapshot's conversations store; raises SnapshotError if the database or store is missing."""
-    return _load_latest_records(
-        db, "conversation-manager", "conversations", required=True,
-        failures=failures, failed_keys=failed_keys,
-    )
+    store = _open_store(db, "conversation-manager", "conversations")
+    return _load_latest_store_records(store, "conversations", failures=failures, failed_keys=failed_keys)
 
 
 def load_latest_replychain_records(
@@ -174,10 +157,38 @@ def load_latest_replychain_records(
     failed_keys: set[Any] | None = None,
 ) -> dict[Any, Any]:
     """Read the snapshot's replychains store; raises SnapshotError if the database or store is missing."""
-    return _load_latest_records(
-        db, "replychain-manager", "replychains", required=True,
-        failures=failures, failed_keys=failed_keys,
-    )
+    store = _open_store(db, "replychain-manager", "replychains")
+    return _load_latest_store_records(store, "replychains", failures=failures, failed_keys=failed_keys)
+
+
+def _load_changed_replychains(
+    db: WrappedIndexDB, last_read: CacheReadState, failures: list[str], failed_keys: set[Any]
+) -> tuple[dict[Any, Any], CacheReadState, set[str]]:
+    """Read the reply chains of the conversations that changed since `last_read`.
+
+    Returns the records, the state to store if this read ends without a failure, and the skipped conversations.
+    """
+    try:
+        store = _open_store(db, "replychain-manager", "replychains")
+    except SnapshotError:
+        store = None  # The loader below raises the same error
+    raw = ReplychainRecords(store)
+    digests = raw.digests()
+    unchanged = {cid for cid, digest in digests.items() if last_read.digests.get(cid) == digest}
+    raw.hide(unchanged)
+    new_failures: list[str] = []
+    records = load_latest_replychain_records(db, failures=new_failures, failed_keys=failed_keys)
+    own_id = _own_id_in_cache(records) or last_read.own_id
+    if unchanged and own_id != last_read.own_id:
+        # The skipped messages were judged (is_self, mentions) by another identity
+        unchanged = set()
+        raw.hide(unchanged)
+        new_failures.clear()
+        failed_keys.clear()
+        records = load_latest_replychain_records(db, failures=new_failures, failed_keys=failed_keys)
+        own_id = _own_id_in_cache(records)
+    failures.extend(new_failures)
+    return records, CacheReadState(last_read.run_id, own_id, digests), unchanged
 
 
 def _copy_cache_snapshot(profile_dir: Path, cache_dir: str) -> tuple[Path, Path | None]:
@@ -212,10 +223,11 @@ def _normalize_replychains(
     failures: list[str],
     *,
     unreadable: set[Any] | None = None,
+    known_own_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Normalize the messages of all chains. Conversations that lost a message are added to `unreadable`."""
     # Known before the first message is normalized, so that all of them are judged with the same identity
-    self_id = resolve_self_id(_own_id_in_cache(records))
+    self_id = resolve_self_id(_own_id_in_cache(records) or known_own_id)
     messages = []
     for k, r in records.items():
         seq = getattr(r, "ldb_seq_no", "unknown")
@@ -265,6 +277,7 @@ def ingest_cache(
     read_at = sync_time_now()
     cache_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
     try:
+        last_read = archive.begin_cache_read("teams")
         try:
             temp_leveldb, temp_blob = _copy_cache_snapshot(profile_dir, cache_dir)
         except SnapshotError as e:
@@ -327,8 +340,8 @@ def ingest_cache(
             # 2. Import messages: missing or unreadable replychains = refresh failure (already imported conversations are kept)
             failed_keys: set[Any] = set()
             try:
-                latest_replychains = load_latest_replychain_records(
-                    db, failures=failures, failed_keys=failed_keys
+                latest_replychains, this_read, unchanged = _load_changed_replychains(
+                    db, last_read, failures, failed_keys
                 )
             except Exception as e:  # noqa: BLE001
                 err = f"Failed to parse the Teams replychains snapshot: {e}"
@@ -336,7 +349,9 @@ def ingest_cache(
                 return RefreshOutcome(success=False, failures=failures, error=err)
 
         unreadable: set[Any] = set()
-        all_norm_messages = _normalize_replychains(latest_replychains, failures, unreadable=unreadable)
+        all_norm_messages = _normalize_replychains(
+            latest_replychains, failures, unreadable=unreadable, known_own_id=this_read.own_id
+        )
         tainted = _tainted_conversation_ids(failed_keys)
         unlisted = _tainted_conversation_ids(failed_conversation_keys)
         # A failure that no conversation can be blamed for could be hiding messages of any of them
@@ -356,11 +371,17 @@ def ingest_cache(
                 failures=failures,
             )
 
-        with_messages = {m["conversation_id"] for m in all_norm_messages}
+        # ingest_conversations set the time that Teams lists; for the others ingest_messages has corrected it
+        archive.recompute_last_messages("teams", unchanged)
+
+        with_messages = {m["conversation_id"] for m in all_norm_messages} | unchanged
         # A damaged conversation record costs only its name and unread state when the messages themselves were read
         stale = {str(cid) for cid in tainted | unreadable | (unlisted - with_messages)}
         read = {c["id"] for c in normalised_conversations} | with_messages
         archive.record_cache_read("teams", read, stale, read_at)
+        if not failures:
+            this_read.digests = {cid: d for cid, d in this_read.digests.items() if cid in with_messages}
+            archive.finish_cache_read("teams", this_read)
         return RefreshOutcome(success=True, failures=failures, stale_conversations=stale)
 
     except Exception as e:  # noqa: BLE001

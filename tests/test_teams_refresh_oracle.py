@@ -209,7 +209,10 @@ def test_refresh_leaves_every_table_as_recorded(tmp_path: Path) -> None:
     assert outcome.success, outcome
     assert outcome.failures == EXPECTED_FAILURES
     assert outcome.stale_conversations == {TAINTED}
-    assert _dump(archive.db_path, started, ended) == EXPECTED_TABLES
+    tables = _dump(archive.db_path, started, ended)
+    # This refresh had failures, so it must not store what a later one may skip (#107)
+    assert [row["digests"] for row in tables.pop("cache_read_state")] == ["{}"]
+    assert tables == EXPECTED_TABLES
 
 
 EXPECTED_FAILURES = ["Could not parse record: store='replychains', key='('19:tainted@thread.v2', 'broken')': deserialization "
