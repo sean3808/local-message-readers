@@ -211,7 +211,6 @@ def _normalize_replychains(
     records: dict[Any, Any],
     failures: list[str],
     *,
-    report_degraded: bool = True,
     unreadable: set[Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Normalize the messages of all chains. Conversations that lost a message are added to `unreadable`."""
@@ -238,7 +237,7 @@ def _normalize_replychains(
                     continue
                 degraded: list[str] = []
                 messages.append(normalize_teams_message(m, conv_id, float(seq), degraded, self_id=self_id))
-                for fld in degraded if report_degraded else ():
+                for fld in degraded:
                     failures.append(
                         f"Record field could not be parsed (rest of the content kept): store='replychains', "
                         f"key='{conv_id}', id='{mid}', seq={seq}: field {fld}"
@@ -255,29 +254,6 @@ def _normalize_replychains(
 def _tainted_conversation_ids(failed_keys: set[Any]) -> set[Any]:
     """Extract conversation IDs from failed replychain keys."""
     return {k[0] if isinstance(k, tuple) else k for k in failed_keys}
-
-
-def read_cache_messages(profile_dir: Path, failures: list[str]) -> list[dict[str, Any]]:
-    """Read a fresh snapshot without ingesting or changing archive state.
-
-    Records that cannot be parsed are appended to `failures`. A failed record may be a newer
-    version of a key whose older version still loads, so every conversation with a failed record is
-    dropped from the result entirely: its messages read as absent, never as stale text. A failure
-    whose key cannot be identified makes the whole read untrustworthy and raises SnapshotError.
-    """
-    failed_keys: set[Any] = set()
-    temp_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
-    try:
-        leveldb, blob = _copy_cache_snapshot(profile_dir, temp_dir)
-        with WrappedIndexDB(leveldb, blob) as db:
-            records = load_latest_replychain_records(db, failures, failed_keys)
-        messages = _normalize_replychains(records, failures, report_degraded=False)
-    finally:
-        remove_snapshot_dir(temp_dir, failures)
-    if UNKNOWN_KEY in failed_keys:
-        raise SnapshotError(f"{_UNKNOWN_KEY_ERROR}: " + "; ".join(failures))
-    tainted = _tainted_conversation_ids(failed_keys)
-    return [m for m in messages if m.get("conversation_id") not in tainted]
 
 
 def ingest_cache(

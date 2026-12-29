@@ -8,7 +8,7 @@ Mechanical rules live in `ruff.toml` and `.pre-commit-config.yaml`; they are not
 
 **A1. A cache record that fails to parse is appended to `failures`; it is never skipped silently (`continue`, `except ...: pass`, returning a default). Every caller of the Teams loaders passes `failed_keys` as well as `failures` and acts on it. Code that returns cache content to a caller also excludes every conversation whose key failed, because the loader keeps the newest readable record per key and an older version would otherwise stand in.**
 A bare skip makes a partial read look complete, and the older version reads as if it were current.
-Source: `readers/teams/snapshot.py` > `_load_latest_store_records` (`failures`, `failed_keys`, `UNKNOWN_KEY`) and `read_cache_messages` (tainted conversations dropped); 3b6dc83 (a caller that passed only `failures` left the status at `ok`)
+Source: `readers/teams/snapshot.py` > `_load_latest_store_records` (`failures`, `failed_keys`, `UNKNOWN_KEY`) and `ingest_cache` (tainted conversations skipped); 3b6dc83 (a caller that passed only `failures` left the status at `ok`)
 
 **A2. Status that a later run trusts (the refresh throttle token) is written pessimistically: drop it before the work starts and set it only after the work finished cleanly (success and no `failures`). A path that skips the work (throttle, `--no-refresh`) never sets it, and a caller that needs fresh data passes `--refresh`.**
 Otherwise an exception mid-refresh, or a throttled skip, leaves a token that makes the next run skip a refresh it needs.
@@ -40,7 +40,7 @@ Source: 7017c27, PR #17 (`tests/test_settings.py` > the repository-settings warn
 
 **C2. A test whose name or docstring claims a state (edited, deleted, quoted, skipped) asserts that its fixture actually reached that state, not only the final outcome.**
 A fixture set `skypeeditedid` while the normalizer reads `properties.edittime`, so the "edited" case never ran; the test still passed on its outcome assertion.
-Source: 7017c27, PR #17 (`tests/test_teams_placeholder_cleanup.py` > `test_ingest_cache_edited_deleted_or_quoted_confirmed_copy_never_ingests_minus_one`, the assertion that the fixture reaches the edited and deleted states)
+Source: 7017c27, PR #17 (`tests/test_teams_placeholder_messages.py` > `test_ingest_cache_edited_deleted_or_quoted_confirmed_copy_never_ingests_minus_one`, the assertion that the fixture reaches the edited and deleted states)
 
 **C3. A smoke test on real data gives the reader a temp folder of its own and looks for leftovers only there.**
 The shared `%TEMP%` also holds the folders of other readers that run at the same time, so the check failed although nothing was wrong.

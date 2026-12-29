@@ -21,8 +21,6 @@ from typing import Any, NamedTuple
 from readers.settings import get_path_setting
 from readers.timeparse import parse_time_bound
 
-REPLACEMENT_CHARACTER = "\ufffd"
-
 _CONFLICT_TEXT_COLS = ("text", "type", "files", "quoted", "thread_id")
 _CONFLICT_BOOL_COLS = ("deleted", "edited")
 # Facts that may be unknown (NULL). For one version, a known value replaces an unknown one and never the reverse,
@@ -113,8 +111,6 @@ def _recompute_conversation_last_message(
     conn: sqlite3.Connection,
     channel: str,
     conversation_ids: Collection[str],
-    *,
-    clear_when_empty: bool = False,
 ) -> None:
     """Recompute last_message_time/timestamp for the given conversations in set-based statements (never row by row)."""
     ids_json = json.dumps(list(conversation_ids))
@@ -131,16 +127,7 @@ def _recompute_conversation_last_message(
         """,
         (channel, ids_json),
     )
-    if clear_when_empty:
-        conn.execute(
-            """
-            UPDATE conversations
-            SET last_message_time = '', last_message_timestamp = 0
-            WHERE channel = ? AND id IN (SELECT value FROM json_each(?))
-              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
-            """,
-            (channel, ids_json),
-        )
+
 
 
 def _load_sources(raw: str | None) -> list[str]:
@@ -404,103 +391,6 @@ def _migrate_teams_legacy_versions(conn: sqlite3.Connection) -> None:
 class Archive:
     """Channel-agnostic SQLite archive."""
 
-    def fffd_candidates(self, channel: str) -> list[dict[str, Any]]:
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT conversation_id, id, text, sources FROM messages WHERE channel = ? AND instr(text, ?) > 0",
-                (channel, REPLACEMENT_CHARACTER),
-            ).fetchall()
-            return [{**dict(row), "sources": _load_sources(row["sources"])} for row in rows]
-
-    def system_messages(self, channel: str) -> list[dict[str, Any]]:
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT conversation_id, id, text FROM messages WHERE channel = ? AND type = 'system'",
-                (channel,),
-            ).fetchall()
-            return [dict(row) for row in rows]
-
-    def placeholder_candidates(self, channel: str, message_id: str = "-1") -> list[dict[str, Any]]:
-        """Return conversation_id and parsed sources for archived messages matching the placeholder id."""
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT conversation_id, sources FROM messages WHERE channel = ? AND id = ? ORDER BY conversation_id",
-                (channel, message_id),
-            ).fetchall()
-            return [{"conversation_id": row["conversation_id"], "sources": _load_sources(row["sources"])} for row in rows]
-
-    def delete_placeholder_messages(
-        self,
-        channel: str,
-        conversation_ids: list[str],
-        message_id: str = "-1",
-    ) -> int:
-        """Atomically delete cache-only placeholder rows from messages and cache_messages and recalculate conversation last-message times."""
-        if not conversation_ids:
-            return 0
-        with closing(self._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for conversation_id in conversation_ids:
-                key = (channel, conversation_id, message_id)
-                row = conn.execute(
-                    "SELECT sources FROM messages WHERE channel = ? AND conversation_id = ? AND id = ?",
-                    key,
-                ).fetchone()
-                if row is None or _load_sources(row["sources"]) != ["cache"]:
-                    raise RuntimeError("archive message sources changed; placeholder cleanup cancelled")
-                conn.execute(
-                    "DELETE FROM messages WHERE channel = ? AND conversation_id = ? AND id = ?",
-                    key,
-                )
-                conn.execute(
-                    "DELETE FROM cache_messages WHERE channel = ? AND conversation_id = ? AND id = ?",
-                    key,
-                )
-            _recompute_conversation_last_message(conn, channel, conversation_ids, clear_when_empty=True)
-        return len(conversation_ids)
-
-    def repair_texts(
-        self,
-        channel: str,
-        repairs: list[tuple[str, str, str, str]],
-        *,
-        cache_only: bool = True,
-        require_mirror: bool = True,
-        message_type: str | None = None,
-    ) -> int:
-        """Atomically replace only message text and its cache mirror, preserving metadata.
-
-        Each row is rewritten only while it still holds the old text; any mismatch cancels the whole batch.
-        cache_only: the message must come from the cache alone. require_mirror: the cache mirror must hold
-        the same old text (otherwise it is left alone). message_type: restrict both rows to this type.
-        """
-        type_clause, type_args = (" AND type = ?", (message_type,)) if message_type is not None else ("", ())
-        with closing(self._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for conversation_id, message_id, old, new in repairs:
-                key = (channel, conversation_id, message_id)
-                if cache_only:
-                    row = conn.execute(
-                        "SELECT sources FROM messages WHERE channel = ? AND conversation_id = ? AND id = ?", key
-                    ).fetchone()
-                    if row is None or _load_sources(row["sources"]) != ["cache"]:
-                        raise RuntimeError("archive message sources changed; repair cancelled")
-                cur = conn.execute(
-                    "UPDATE messages SET text = ? WHERE channel = ? AND conversation_id = ? AND id = ? AND text = ?"
-                    + type_clause,
-                    (new, *key, old, *type_args),
-                )
-                if cur.rowcount != 1:
-                    raise RuntimeError("archive messages changed; repair cancelled")
-                cur = conn.execute(
-                    "UPDATE cache_messages SET text = ? WHERE channel = ? AND conversation_id = ? AND id = ? AND text = ?"
-                    + type_clause,
-                    (new, *key, old, *type_args),
-                )
-                if require_mirror and cur.rowcount != 1:
-                    raise RuntimeError("cache mirror is missing or changed; repair cancelled")
-        return len(repairs)
-
     def __init__(self, db_path: str | Path | None = None):
         if db_path is None:
             self.db_path = get_default_archive_path()
@@ -535,13 +425,6 @@ class Archive:
             raise RuntimeError(
                 f"archive has not been migrated to the current version (user_version={version}). Run a normal teams-reader command (such as conversations) first, then retry"
             )
-        return self
-
-    @classmethod
-    def open_existing_for_write(cls, db_path: str | Path | None = None) -> Archive:
-        """Validate an existing archive without migration, then permit explicit writes."""
-        self = cls.open_read_only(db_path)
-        self._read_only = False
         return self
 
     def _connect(self) -> sqlite3.Connection:

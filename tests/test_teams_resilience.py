@@ -457,3 +457,22 @@ def test_replychain_live_record_with_empty_value_still_fails() -> None:
     assert latest == {}
     assert key in failed_keys
     assert len(failures) == 1
+
+
+def test_failed_newer_version_marks_key_even_when_older_version_loads() -> None:
+    from types import SimpleNamespace
+
+    from readers.teams.snapshot import _load_latest_store_records
+
+    def rec(seq, value):
+        return SimpleNamespace(key=SimpleNamespace(value=("c", "chain")), value=value, ldb_seq_no=seq)
+
+    class Store:
+        def iterate_records(self, bad_deserializer_data_handler=None):
+            return iter([rec(1, {"messageMap": {}}), rec(2, None)])
+
+    failures: list[str] = []
+    failed_keys: set = set()
+    latest = _load_latest_store_records(Store(), "replychains", failures, failed_keys)
+    assert latest[("c", "chain")].ldb_seq_no == 1  # the stale version survives in the loader...
+    assert ("c", "chain") in failed_keys  # ...so the key must be reported as failed
