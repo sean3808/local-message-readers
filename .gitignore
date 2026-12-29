@@ -27,8 +27,12 @@ docs/current-status.md
 # Lock file of the locally installed agent skill set (restored with `npx skills experimental_install`)
 skills-lock.json
 
-# skills/ is the source; .claude/skills/ is a junction pointing at it (so Claude Code can read it), not in git
-.claude/skills/
+# Junctions on the owner's machine. skills/message-reader/ is the source of the first one.
+.claude/skills/message-reader
+.claude/skills/agent-browser
+# Owner's own part of the pstack install (accounts and machine paths). The rest of .claude/skills/ is tracked.
+.claude/rules/pstack-models.md
+.claude/skills/pstack-accounts/
 
 # Agent skill set read by Codex / agy (managed by `npx skills`, follows upstream); like node_modules it is not committed
 .agents/skills/

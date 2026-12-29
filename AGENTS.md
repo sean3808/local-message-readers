@@ -81,21 +81,32 @@ Personal settings (backup destination, own Teams identity, location of the commi
 
 ## Agent skills
 
+The workflow skills are [pstack](https://github.com/cursor/plugins/tree/main/pstack), installed in `.claude/`. `.claude/docs/harness/claude-code.md` maps their Cursor names to Claude Code. Do not edit a file that `.claude/pstack.lock.json` lists: an edited file no longer gets updates.
+
 ### Issue tracker
 
 Issues and specs live in this repo's GitHub Issues, operated with the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-The five standard labels from mattpocock/skills are used, with their names unchanged. See `docs/agents/triage-labels.md`.
+See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` at the root plus `docs/adr/`. See `docs/agents/domain.md`.
 
-## Closeout
+## Before merging
 
-For closeout's full-suite check, commit and push the changes, wait for CI to succeed, then run `uv run python scripts/record_ci_green_tree.py` before closeout. A dirty tree or a commit without a CI success leaves the full-suite check blocked; closeout does not run it locally.
+Every branch that changes behavior passes these checks. Write the result of each one in the pull request, as check names and outcomes only.
+
+1. **Full suite.** The branch contains the latest `main`, and the `test` and `package` jobs of CI concluded `success` for that exact commit. `skipped` is not a pass. The full suite runs only on GitHub Actions. Locally, agents and their subagents run only test files named in the command, at most 5.
+2. **Real use.** Run the changed command as a user does, on real data that is only read. Real data and captured output stay out of git and GitHub.
+3. **Review.** A change that can overwrite or delete files or data (the archive, a download destination, a snapshot sweep, a backup), or that sends anything off this computer, is reviewed by an agent that did not write it. A reviewer from another vendor is preferred but never holds up the merge; say in the pull request when there was none. Review again only after fixing a serious finding.
+4. **Privacy.** Read the diff for real names, CJK names and machine paths, which the blocklist hook misses.
+
+When all of them pass, the agent responsible for the repository squash-merges the pull request.
+
+Ask the owner before you change documented behavior (output fields, exit codes, reason codes, defaults), delete or move data that is not in git, or send a message to anyone.
 
 ## Commit blocklist
 

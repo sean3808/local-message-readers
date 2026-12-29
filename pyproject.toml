@@ -44,12 +44,13 @@ packages = ["readers"]
 [tool.hatch.build.targets.wheel.force-include]
 "skills/message-reader" = "readers/skills/message-reader"
 
-# Backup lane only; closeout does not send here by default.
+# Backup lane only; the full suite runs on GitHub Actions.
 [tool.test-executor]
 project = "local-message-readers"
 platform = "windows"
 local_fallback = false
 
+# Keep the whole table under this name: worker-suite-guard and test-executor still read it.
 [tool.closeout]
 smoke = false
 full = ["uv", "run", "pytest", "-q"]

@@ -1,6 +1,6 @@
 line-length = 88
 target-version = "py313"
-extend-exclude = [".vendor", "skills"]
+extend-exclude = [".vendor", ".claude", "skills"]
 
 [lint]
 # Only rule sets the current code already passes. Excluded for now (existing violations,
