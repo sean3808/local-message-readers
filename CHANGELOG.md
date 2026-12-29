@@ -4,6 +4,10 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+### Improvements
+
+- **A `teams-reader` refresh decodes only the conversations that changed since the last one.** On a cache of 50,000 messages, a refresh after some new messages took 14 s instead of 40 s. The first refresh after an update of this tool, an import, or a change of the time zone or of `teams_self_id` still reads everything. The archive gets one more table; the output is the same (#107).
+
 ### Removed
 
 - **`teams-reader` no longer has `repair-fffd`, `migrate-system-text` and `clean-placeholder-messages`.** They repaired rows that early versions had written to the archive. If your archive is from before 0.3.0 and you never ran them, run them with 0.7.1 before you update.

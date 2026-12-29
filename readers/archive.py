@@ -12,8 +12,10 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 from collections.abc import Collection, Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -128,6 +130,11 @@ def _recompute_conversation_last_message(
         (channel, ids_json),
     )
 
+
+
+def _forget_cache_read(conn: sqlite3.Connection, channel: str) -> None:
+    """Make the next cache read ingest every conversation again, because something else changed the archive."""
+    conn.execute("DELETE FROM cache_read_state WHERE channel = ?", (channel,))
 
 
 def _load_sources(raw: str | None) -> list[str]:
@@ -388,6 +395,15 @@ def _migrate_teams_legacy_versions(conn: sqlite3.Connection) -> None:
     """)
 
 
+@dataclass
+class CacheReadState:
+    """The conversations that a clean cache read put into the archive, and the user's own id that it judged them by."""
+
+    run_id: str
+    own_id: str | None
+    digests: dict[str, str]
+
+
 class Archive:
     """Channel-agnostic SQLite archive."""
 
@@ -553,6 +569,15 @@ class Archive:
                     PRIMARY KEY (channel, source)
                 )
             """)
+            # What the last clean cache read left in the archive (see begin_cache_read)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS cache_read_state (
+                    channel TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    own_id TEXT,
+                    digests TEXT NOT NULL
+                )
+            """)
             # Refresh throttle token: present only after a clean refresh of that profile (see set_clean_refresh)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS refresh_token (
@@ -654,6 +679,38 @@ class Archive:
             conn.commit()
         if not stale:
             self.record_sync(channel, source="cache", status="ok", sync_time=read_at)
+
+    def begin_cache_read(self, channel: str) -> CacheReadState:
+        """Start a cache read: returns what the last clean one stored and marks this run as the one that may replace it.
+
+        An import or a merge deletes the row, also in the middle of a run. That run then finds its mark gone and stores
+        nothing, so the next one reads every conversation against the changed archive.
+        """
+        run_id = uuid.uuid4().hex
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT INTO cache_read_state (channel, run_id, digests) VALUES (?, ?, '{}') "
+                "ON CONFLICT (channel) DO UPDATE SET run_id = excluded.run_id",
+                (channel, run_id),
+            )
+            row = conn.execute("SELECT own_id, digests FROM cache_read_state WHERE channel = ?", (channel,)).fetchone()
+            conn.commit()
+            return CacheReadState(run_id, row["own_id"], json.loads(row["digests"]))
+
+    def finish_cache_read(self, channel: str, state: CacheReadState) -> None:
+        """Store what a cache read without any failure left in the archive, if its mark is still there."""
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "UPDATE cache_read_state SET own_id = ?, digests = ? WHERE channel = ? AND run_id = ?",
+                (state.own_id, json.dumps(state.digests), channel, state.run_id),
+            )
+            conn.commit()
+
+    def recompute_last_messages(self, channel: str, conversation_ids: Collection[str]) -> None:
+        """Set the last-message time of the conversations from their messages, as ingest_messages does for those it gets."""
+        with closing(self._connect()) as conn:
+            _recompute_conversation_last_message(conn, channel, conversation_ids)
+            conn.commit()
 
     def describe_stale_conversations(self, channel: str, conversation_ids: Collection[str]) -> list[dict[str, Any]]:
         """`[{id, name, last_synced_at}]` ordered by id; a conversation the Archive does not hold yet is named by its id."""
@@ -963,6 +1020,7 @@ class Archive:
             ).fetchall()
             if src_conv is None and not src_msgs:
                 return 0
+            _forget_cache_read(conn, channel)
 
             dst = {
                 r["id"]: r
@@ -1514,6 +1572,9 @@ class Archive:
                 WHERE c.id IS NULL
                 GROUP BY s.channel, s.conversation_id
             """, (now_iso, now_iso if source == "cache" else None))
+
+            if source != "cache":
+                _forget_cache_read(conn, channel)
 
             staged_cids = [r[0] for r in conn.execute("SELECT DISTINCT conversation_id FROM _stage_messages").fetchall()]
             _recompute_conversation_last_message(conn, channel, staged_cids)
