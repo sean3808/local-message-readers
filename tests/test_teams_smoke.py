@@ -63,8 +63,9 @@ FIXTURES_PATH = Path(__file__).parent / "fixtures" / "teams" / "raw_messages.jso
 
 def run_cli(*args: str, archive_path: Path | None = None) -> tuple[int, dict[str, Any]]:
     """Run the teams-reader CLI and return the exit code and JSON output."""
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     check(archive_path is not None, 'archive_path is not None')
+    # The reader's snapshots go to a folder of this test, so other runs on this computer do not show up there
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(archive_path.parent))}
     # Always pass --settings: the archive lives in a temporary directory, the profile points at the real profile (read-only), and the real settings.toml is never read
     cmd = [sys.executable, "-m", "readers.teams",
            *settings_args(archive_path.parent, archive_path=archive_path, profile_dir=PROFILE_DIR),
@@ -162,7 +163,7 @@ def test_conversations_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) 
     check(timestamps == sorted(timestamps, reverse=True), 'timestamps == sorted(timestamps, reverse=True)')
 
     # Verify the temporary snapshot was removed after the run
-    leftovers = glob.glob(os.path.join(tempfile.gettempdir(), TEMP_PREFIX + "*"))
+    leftovers = glob.glob(os.path.join(glob.escape(str(arc_path.parent)), TEMP_PREFIX + "*"))
     check(not leftovers, 'not leftovers')
 
 
@@ -374,7 +375,7 @@ def test_messages_smoke(shared_teams_archive: tuple[Path, dict[str, Any]]) -> No
     check(msgs[-1]["time"] == sample_c["last_time"], "msgs[-1]['time'] == sample_c['last_time']")
 
     # Verify the temporary snapshot was removed after the run
-    leftovers = glob.glob(os.path.join(tempfile.gettempdir(), TEMP_PREFIX + "*"))
+    leftovers = glob.glob(os.path.join(glob.escape(str(arc_path.parent)), TEMP_PREFIX + "*"))
     check(not leftovers, 'not leftovers')
 
 
