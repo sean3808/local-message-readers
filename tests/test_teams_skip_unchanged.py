@@ -132,6 +132,18 @@ def test_another_identity_decodes_everything_again(archive, cache, decoded) -> N
     assert _refresh(archive, cache, decoded) == set()
 
 
+def test_stored_identity_is_the_one_the_messages_were_judged_by(archive, cache, decoded) -> None:
+    """With two identities in the cache, a full read uses the first one it meets, here that of B."""
+    cache.chain(A, "1", {"a1": _msg("a1", 1, "first")})
+    _refresh(archive, cache, decoded)
+    cache.chain(A, "4", {"a4": _msg("a4", 4, "other account", creator="8:other", isSentByCurrentUser=True)})
+    _refresh(archive, cache, decoded)
+    assert _message(archive, B, "b1")["is_self"] is True
+    cache.chain("19:c@thread.v2", "1", {"c1": _msg("c1", 8, "mine", creator="8:me")})
+    _refresh(archive, cache, decoded)
+    assert _message(archive, "19:c@thread.v2", "c1")["is_self"] is True
+
+
 def test_problem_is_reported_again_by_every_refresh(archive, cache) -> None:
     cache.undecodable_chain(A, "9")
     outcomes = [ingest_cache(archive, cache.profile) for _ in range(2)]

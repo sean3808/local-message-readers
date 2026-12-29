@@ -186,6 +186,7 @@ def _load_changed_replychains(
         new_failures.clear()
         failed_keys.clear()
         records = load_latest_replychain_records(db, failures=new_failures, failed_keys=failed_keys)
+        own_id = _own_id_in_cache(records)
     failures.extend(new_failures)
     return records, CacheReadState(last_read.run_id, own_id, digests), unchanged
 
