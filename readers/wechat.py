@@ -54,6 +54,11 @@ def _conversation(ctx):
     return {"id": ctx["username"], "name": ctx["display_name"], "is_group": ctx["is_group"]}
 
 
+def _merge_failures(*lists):
+    """One list without repeats: the lookup of quoted originals opens the message databases a second time."""
+    return list(dict.fromkeys(f for failures in lists for f in failures))
+
+
 def _for_each_shard(table_contexts, fn):
     """Group table contexts by SQLite shard path, open each shard, and collect per-shard failures."""
     by_db = {}
@@ -341,9 +346,14 @@ def list_conversations(store: WeChatStore, limit):
 
 def get_messages(store: WeChatStore, conversation, limit, offset, start, end):
     start_ts, end_ts = parse_time_range(start, end)
-    ctx, contexts = store.resolve_table_contexts(conversation)
-    messages, truncated, failures = _collect(store, contexts, limit, offset, start_ts, end_ts)
-    return {"conversation": _conversation(ctx), "truncated": truncated, "messages": messages, "failures": failures}
+    ctx, contexts, failures = store.resolve_table_contexts(conversation)
+    messages, truncated, collect_failures = _collect(store, contexts, limit, offset, start_ts, end_ts)
+    return {
+        "conversation": _conversation(ctx),
+        "truncated": truncated,
+        "messages": messages,
+        "failures": _merge_failures(failures, collect_failures),
+    }
 
 
 def _count_messages(table_contexts, start_ts=None, end_ts=None):
@@ -367,13 +377,12 @@ def search(store: WeChatStore, keyword, conversation, limit, start, end):
     start_ts, end_ts = parse_time_range(start, end)
     kw_list = [keyword] if isinstance(keyword, str) else list(keyword)
     kw_list = list(dict.fromkeys(kw for kw in kw_list if kw))
-    failures = []
     if conversation:
-        _, contexts = store.resolve_table_contexts(conversation)
+        _, contexts, failures = store.resolve_table_contexts(conversation)
     else:
         contexts, failures = store.all_table_contexts(exclude_official=is_official_account)
     messages, truncated, collect_failures = _collect(store, contexts, limit, 0, start_ts, end_ts, keywords=kw_list)
-    out = {"keywords": kw_list, "truncated": truncated, "messages": messages, "failures": failures + collect_failures}
+    out = {"keywords": kw_list, "truncated": truncated, "messages": messages, "failures": _merge_failures(failures, collect_failures)}
     if len(kw_list) == 1:
         out["keyword"] = kw_list[0]
     return out
@@ -396,7 +405,7 @@ def recent(store: WeChatStore, since, limit, exclude_conversations=None):
         "truncated": truncated,
         "excluded_messages": excluded_messages,
         "messages": messages,
-        "failures": failures + collect_failures + count_failures,
+        "failures": _merge_failures(failures, collect_failures, count_failures),
     }
 
 
@@ -469,7 +478,7 @@ def download_media(store: WeChatStore, message_id, conversation, dest_dir, time_
     msg_root = validate_dest_dir(store.db_dir, dest_dir)
     parsed_time = parse_time_bound(time_str) if time_str else None
     target_ts = int(parsed_time) if parsed_time is not None else None
-    ctx, _ = store.resolve_table_contexts(conversation)
+    ctx, _, _ = store.resolve_table_contexts(conversation)
 
     row, failures, err_result = _find_message(store, ctx, message_id, target_ts)
     if err_result is not None:
