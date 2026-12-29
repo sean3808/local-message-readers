@@ -249,14 +249,18 @@ def store_with_unreadable_database(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     def build(problem: str) -> AppContextStore:
         keys = {"message\\message_0.db": str(tmp_path / "plain_0.db")}
         if problem != "no key":
-            keys["message\\message_1.db"] = {"not decrypted": None, "wrong key": str(tmp_path / "wrong_key.db")}[problem]
+            keys["message\\message_1.db"] = {
+                "not decrypted": None,
+                "decryption fails": lambda: (_ for _ in ()).throw(OSError("decryption failed")),
+                "wrong key": str(tmp_path / "wrong_key.db"),
+            }[problem]
         for name in ("message_0.db", "message_1.db", "message_fts.db", "media_0.db"):
             (folder / name).write_bytes(b"encrypted")
         app = SimpleNamespace(
             db_dir=str(folder.parent),
             decrypted_dir=str(tmp_path),
             msg_db_keys=list(keys),
-            cache=SimpleNamespace(get=keys.get),
+            cache=SimpleNamespace(get=lambda key: keys[key]() if callable(keys[key]) else keys[key]),
             display_name_fn=lambda user, names: names.get(user, user),
         )
         return AppContextStore(app)
@@ -264,7 +268,7 @@ def store_with_unreadable_database(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     return build
 
 
-@pytest.mark.parametrize("problem", ["no key", "not decrypted", "wrong key"])
+@pytest.mark.parametrize("problem", ["no key", "not decrypted", "decryption fails", "wrong key"])
 @pytest.mark.parametrize("command", ["messages", "search", "search in conversation", "recent"])
 def test_queries_report_a_message_database_that_cannot_be_read(store_with_unreadable_database, command: str, problem: str) -> None:
     store = store_with_unreadable_database(problem)
@@ -287,5 +291,17 @@ def test_download_without_time_fails_closed_when_a_database_has_no_key(store_wit
     out = wechat.download_media(store_with_unreadable_database("no key"), 1, "wxid_alice", str(dest))
 
     assert "--time" in out["error"]
+    assert len(out["failures"]) == 1
+    assert "message_1.db" in out["failures"][0]
+
+
+def test_download_with_time_names_the_unread_database_when_the_message_is_not_found(
+    store_with_unreadable_database, tmp_path: Path
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    out = wechat.download_media(store_with_unreadable_database("no key"), 99, "wxid_alice", str(dest), "2026-11-10 09:00")
+
+    assert "Message not found: 99" in out["error"]
     assert len(out["failures"]) == 1
     assert "message_1.db" in out["failures"][0]
