@@ -20,7 +20,7 @@ Reads WeChat messages and locally cached media from the data the desktop app has
 
 - Query: `uv run wechat-reader conversations | messages <conversation> | search <keyword> [keyword ...] | recent --since <time>` (`--help` lists the parameters).
 - Media: `uv run wechat-reader download <message-id> --conversation <conversation> --to <dir> --time <time>`.
-- Key, once, with WeChat open: `uv run wechat-cli init --db-dir <db_storage folder>`.
+- Key, with WeChat open: `uv run wechat-cli init --db-dir <db_storage folder>`. Once, and again when `failures` names a database without a stored key.
 - Smoke test: `uv run pytest tests/test_wechat_smoke.py`.
 
 Read `docs/wechat-reader.md` before changing the WeChat reader, relying on an output field, exit code or reason code, downloading media, initializing the key, or checking the reader after a WeChat upgrade.

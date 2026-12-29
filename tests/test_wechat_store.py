@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from wechat_fakes import create_msg_table, insert_message
 
 from readers import wechat
 from readers.wechat_media import _is_inside_root, norm_compare_path, validate_dest_dir
@@ -219,3 +222,70 @@ def test_wechat_main_validates_args_before_opening_store(capsys: pytest.CaptureF
         assert code == 1
         assert "error" in out
         assert opened is False
+
+
+def _message_db(path: Path, text: str) -> None:
+    table = "Msg_" + hashlib.md5(b"wxid_alice").hexdigest()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE Name2Id (user_name TEXT)")
+        conn.execute("INSERT INTO Name2Id VALUES ('wxid_alice')")
+        create_msg_table(conn, table)
+        insert_message(conn, table, 1, 1, 1794285100, 1, text)
+        conn.commit()
+
+
+@pytest.fixture
+def store_with_unreadable_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Returns a function that builds the production store on message_0.db plus a message_1.db that cannot be read."""
+    folder = tmp_path / "account" / "db_storage" / "message"
+    folder.mkdir(parents=True)
+    _message_db(tmp_path / "plain_0.db", "Hello from the readable database")
+    (tmp_path / "wrong_key.db").write_bytes(b"not a database " * 100)
+    monkeypatch.setattr("readers.wechat_store._default_get_contact_names", lambda *_: {"wxid_alice": "Alice Example"})
+    monkeypatch.setattr("readers.wechat_store._default_get_self_username", lambda *_: "wxid_self")
+    monkeypatch.setattr("wechat_cli.core.contacts.get_contact_names", lambda *_: {"wxid_alice": "Alice Example"})
+    monkeypatch.setattr("wechat_cli.core.contacts.resolve_username", lambda name, *_: name)
+
+    def build(problem: str) -> AppContextStore:
+        keys = {"message\\message_0.db": str(tmp_path / "plain_0.db")}
+        if problem != "no key":
+            keys["message\\message_1.db"] = {"not decrypted": None, "wrong key": str(tmp_path / "wrong_key.db")}[problem]
+        for name in ("message_0.db", "message_1.db", "message_fts.db", "media_0.db"):
+            (folder / name).write_bytes(b"encrypted")
+        app = SimpleNamespace(
+            db_dir=str(folder.parent),
+            decrypted_dir=str(tmp_path),
+            msg_db_keys=list(keys),
+            cache=SimpleNamespace(get=keys.get),
+            display_name_fn=lambda user, names: names.get(user, user),
+        )
+        return AppContextStore(app)
+
+    return build
+
+
+@pytest.mark.parametrize("problem", ["no key", "not decrypted", "wrong key"])
+@pytest.mark.parametrize("command", ["messages", "search", "search in conversation", "recent"])
+def test_queries_report_a_message_database_that_cannot_be_read(store_with_unreadable_database, command: str, problem: str) -> None:
+    store = store_with_unreadable_database(problem)
+    out = {
+        "messages": lambda: wechat.get_messages(store, "wxid_alice", 10, 0, "", ""),
+        "search": lambda: wechat.search(store, "Hello", "", 10, "", ""),
+        "search in conversation": lambda: wechat.search(store, "Hello", "wxid_alice", 10, "", ""),
+        "recent": lambda: wechat.recent(store, "2026-01-01", 10),
+    }[command]()
+
+    assert [m["text"] for m in out["messages"]] == ["Hello from the readable database"]
+    assert len(out["failures"]) == 1
+    assert "message_1.db" in out["failures"][0]
+    assert ("wechat-cli init" in out["failures"][0]) == (problem == "no key")
+
+
+def test_download_without_time_fails_closed_when_a_database_has_no_key(store_with_unreadable_database, tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    out = wechat.download_media(store_with_unreadable_database("no key"), 1, "wxid_alice", str(dest))
+
+    assert "--time" in out["error"]
+    assert len(out["failures"]) == 1
+    assert "message_1.db" in out["failures"][0]
