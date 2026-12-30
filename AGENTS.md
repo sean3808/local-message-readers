@@ -103,7 +103,6 @@ Every branch that changes behavior passes these checks. Write the result of each
 2. **Real use.** Run the changed command as a user does, on real data that is only read. The `verify-readers` skill (`.claude/skills/verify-readers/`) does this for the query commands and says how to check the rest. Real data and captured output stay out of git and GitHub.
 3. **Review.** A change that can overwrite or delete files or data (the archive, a download destination, a snapshot sweep, a backup), or that sends anything off this computer, is reviewed by an agent that did not write it. A reviewer from another vendor is preferred but never holds up the merge; say in the pull request when there was none. Review again only after fixing a serious finding.
 4. **Privacy.** Read the diff for real names, CJK names and machine paths, which the blocklist hook misses.
-5. **Comments.** Before the review, run `.claude/skills/no-comments/SKILL.md` on the lines this branch changes. A comment that records why a chat application or its database behaves as it does stays, or moves into a test first.
 
 When all of them pass, the agent responsible for the repository squash-merges the pull request.
 
